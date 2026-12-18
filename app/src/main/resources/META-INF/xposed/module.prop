@@ -1,0 +1,5 @@
+# 小布指令自动指令条件拦截模块
+name=小布指令hook
+minApiVersion=101
+targetApiVersion=102
+staticScope=true
