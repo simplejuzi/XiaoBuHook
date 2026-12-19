@@ -1,5 +1,6 @@
 package com.xiaobu.condition;
 
+import android.content.ComponentName;
 import android.service.notification.NotificationListenerService;
 import android.service.notification.StatusBarNotification;
 
@@ -18,6 +19,12 @@ public class WeChatCallService extends NotificationListenerService {
     @Override
     public void onListenerDisconnected() {
         WeChatCallMonitor.onDisconnected();
+        // 被系统/省电策略断开后主动请求重新绑定，尽量自愈
+        WeChatCallMonitor.log(this, "监听断开，请求重新绑定");
+        try {
+            requestRebind(new ComponentName(this, WeChatCallService.class));
+        } catch (Throwable ignored) {
+        }
     }
 
     @Override

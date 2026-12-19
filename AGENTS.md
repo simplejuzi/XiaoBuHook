@@ -12,7 +12,7 @@
 - **作用域**：仅 **小布指令**（`com.coloros.shortcuts`）
 - **适配版本**：小布指令 **17.8.0**（ColorOS 17 / 一加 16 实测；其他版本未测试）
 - **仓库**：<https://github.com/simplejuzi/XiaoBuHook>
-- **当前版本**：`5.2.0`（`versionCode 28`）
+- **当前版本**：`5.2.1`（`versionCode 29`）
 
 功能有三块（外加一个模块管理页）：
 

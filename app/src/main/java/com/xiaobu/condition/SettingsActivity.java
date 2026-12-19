@@ -62,7 +62,7 @@ public class SettingsActivity extends Activity {
     private final Handler main = new Handler(Looper.getMainLooper());
     private TextView tvVersion, tvRoot, tvPid, tvModule, tvCount, tvCallRing;
     private TextView tvDiag;
-    private TextView tvWxNotify;
+    private TextView tvWxNotify, tvWxState;
     private LinearLayout condList;
     private String cachedCondJson;
 
@@ -178,6 +178,22 @@ public class SettingsActivity extends Activity {
                 "系统设置 → 通知使用权 → 小布指令hook", C_BLUE);
         rowWxNotifySet.setOnClickListener(v -> openNotificationAccessSettings());
         wechatCard.addView(rowWxNotifySet);
+        wechatCard.addView(line());
+        tvWxState = addInfoRow(wechatCard, "监听连接",
+                WeChatCallMonitor.isListenerConnected() ? "已连接" : "未连接（点下面按钮重绑）");
+        wechatCard.addView(line());
+        LinearLayout rowWxRebind = clickableRow("重新绑定监听",
+                "断开或被清理后点这里，无需重启手机", C_BLUE);
+        rowWxRebind.setOnClickListener(v -> {
+            try {
+                android.service.notification.NotificationListenerService.requestRebind(
+                        new android.content.ComponentName(this, WeChatCallService.class));
+                Toast.makeText(this, "已请求重新绑定，几秒后刷新看状态", Toast.LENGTH_SHORT).show();
+            } catch (Throwable t) {
+                Toast.makeText(this, "重绑失败：" + t, Toast.LENGTH_LONG).show();
+            }
+        });
+        wechatCard.addView(rowWxRebind);
         wechatCard.addView(line());
         LinearLayout rowWxLog = clickableRow("查看微信监听日志",
                 "日志由小布进程转发到本应用", C_TEXT);
@@ -386,6 +402,11 @@ public class SettingsActivity extends Activity {
             boolean n = WeChatCallMonitor.hasNotificationAccess(this);
             tvWxNotify.setText(n ? "已开启" : "未开启（必需）");
             tvWxNotify.setTextColor(n ? C_GREEN : C_ORANGE);
+        }
+        if (tvWxState != null) {
+            boolean c = WeChatCallMonitor.isListenerConnected();
+            tvWxState.setText(c ? "已连接" : "未连接（点下面按钮重绑）");
+            tvWxState.setTextColor(c ? C_GREEN : C_ORANGE);
         }
     }
 
