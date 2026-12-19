@@ -53,6 +53,11 @@ public class SettingsActivity extends Activity {
     private static final int C_GREEN = 0xFF3DDC84;
     private static final int C_ORANGE = 0xFFFFA726;
 
+    static final String URL_COOLAPK = "https://www.coolapk.com/u/2456761";
+    static final String URL_GITHUB = "https://github.com/simplejuzi/XiaoBuHook";
+    static final String URL_RELEASES = URL_GITHUB + "/releases";
+    private static final String PREF_FIRST_RUN = "xb_guide_shown";
+
     private final Handler main = new Handler(Looper.getMainLooper());
     private TextView tvVersion, tvRoot, tvPid, tvModule, tvCount;
     private TextView tvDiag;
@@ -105,7 +110,7 @@ public class SettingsActivity extends Activity {
         title.setTypeface(Coui.medium());
         root.addView(title);
         TextView sub = new TextView(this);
-        sub.setText("v4.4 · 针对小布指令 17.8.0");
+        sub.setText("v" + UpdateManager.currentVersion(this) + " · 针对小布指令 17.8.0");
         sub.setTextSize(13);
         sub.setTextColor(C_SUB);
         sub.setPadding(0, dp(2), 0, dp(14));
@@ -126,17 +131,29 @@ public class SettingsActivity extends Activity {
         quick.setPadding(0, dp(10), 0, 0);
         TextView btnRefresh = actionBtn("刷新状态", C_BLUE);
         btnRefresh.setOnClickListener(v -> refresh());
+        TextView btnOpen = actionBtn("打开小布指令", C_TEXT);
+        btnOpen.setOnClickListener(v -> {
+            if (!AppRestarter.openTarget(this)) {
+                Toast.makeText(this, "未找到小布指令，请确认已安装", Toast.LENGTH_SHORT).show();
+            }
+        });
+        quick.addView(btnRefresh);
+        LinearLayout.LayoutParams gap = new LinearLayout.LayoutParams(dp(10), 1);
+        quick.addView(new View(this), gap);
+        quick.addView(btnOpen);
+        root.addView(quick);
         TextView btnRestart = actionBtn("重启小布指令", C_TEXT);
         btnRestart.setOnClickListener(v -> {
             Toast.makeText(this, "正在重启小布指令…", Toast.LENGTH_SHORT).show();
             AppRestarter.restart(this, (ok, message) ->
                     Toast.makeText(this, message, Toast.LENGTH_LONG).show());
         });
-        quick.addView(btnRefresh);
-        LinearLayout.LayoutParams gap = new LinearLayout.LayoutParams(dp(10), 1);
-        quick.addView(new View(this), gap);
-        quick.addView(btnRestart);
-        root.addView(quick);
+        LinearLayout restartWrap = new LinearLayout(this);
+        restartWrap.setOrientation(LinearLayout.HORIZONTAL);
+        restartWrap.setPadding(0, dp(10), 0, 0);
+        restartWrap.addView(btnRestart, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        root.addView(restartWrap);
 
         // —— 版本更新 ——
         root.addView(sectionTitle("版本更新"));
@@ -278,22 +295,122 @@ public class SettingsActivity extends Activity {
         logCard.addView(tvDiag);
         root.addView(logCard);
 
+        // —— 使用说明与关于 ——
+        root.addView(sectionTitle("使用说明与关于"));
+        LinearLayout about = card();
+        LinearLayout rowGuide = clickableRow("使用说明", "三步上手：启用模块 → 重启小布 → 编辑指令设置条件", C_TEXT);
+        rowGuide.setOnClickListener(v -> showGuide(false));
+        about.addView(rowGuide);
+        about.addView(line());
+        about.addView(linkRow("作者酷安主页", "反馈问题 · 获取更新动态", URL_COOLAPK));
+        about.addView(line());
+        about.addView(linkRow("GitHub 仓库", "simplejuzi/XiaoBuHook · 源码与说明", URL_GITHUB));
+        about.addView(line());
+        about.addView(linkRow("GitHub Releases", "手动下载最新版 / 历史版本", URL_RELEASES));
+        about.addView(line());
+        LinearLayout rowCopy = clickableRow("复制项目链接", "把模块分享给朋友", C_TEXT);
+        rowCopy.setOnClickListener(v -> {
+            copyText("小布指令hook：" + URL_GITHUB + "\n作者酷安：" + URL_COOLAPK);
+            Toast.makeText(this, "已复制项目链接", Toast.LENGTH_SHORT).show();
+        });
+        about.addView(rowCopy);
+        root.addView(about);
+
         TextView tip = new TextView(this);
-        tip.setText("提示：条件在「小布指令 → 编辑自动指令」页内设置；升级模块后需在此重启一次小布作用域。");
+        tip.setText("免责声明：本项目仅用于个人学习与设备自动化体验优化，请勿用于违反法律法规或侵犯他人权益的用途。修改系统应用运行逻辑存在一定风险，使用前请确保了解如何通过 LSPosed 停用模块。");
         tip.setTextSize(12);
         tip.setTextColor(C_SUB);
-        tip.setPadding(0, dp(18), 0, 0);
+        tip.setLineSpacing(dp(3), 1f);
+        tip.setPadding(dp(6), dp(16), dp(6), 0);
         root.addView(tip);
+
+        TextView footer = new TextView(this);
+        footer.setText("小布指令hook v" + UpdateManager.currentVersion(this)
+                + " · 作者 simplejuzi\n" + URL_COOLAPK);
+        footer.setTextSize(12);
+        footer.setTextColor(0xFF6B6B70);
+        footer.setGravity(Gravity.CENTER);
+        footer.setPadding(0, dp(18), 0, 0);
+        root.addView(footer);
 
         setContentView(sv);
         refresh();
         checkForUpdate(false);
+
+        boolean shown = getSharedPreferences("xb_settings", MODE_PRIVATE).getBoolean(PREF_FIRST_RUN, false);
+        if (!shown) {
+            getSharedPreferences("xb_settings", MODE_PRIVATE).edit().putBoolean(PREF_FIRST_RUN, true).apply();
+            main.postDelayed(() -> showGuide(true), 350);
+        }
     }
 
     @Override
     protected void onDestroy() {
         if (downloading && downloadCancel != null) downloadCancel.set(true);
         super.onDestroy();
+    }
+
+    // ———————————————————— 使用说明与链接 ————————————————————
+
+    private void showGuide(boolean firstRun) {
+        String text = "小布指令hook 需要配合 LSPosed 使用，三步上手：\n\n"
+                + "1. 在 LSPosed 管理器中启用「小布指令hook」，作用域只勾选「小布指令」。\n\n"
+                + "2. 回到本页点「重启小布指令」（或在系统里强行停止小布后重新打开）。\n\n"
+                + "3. 打开小布指令 → 编辑任意一条已有的自动指令 → 在「如果 / 就」下方找到「执行条件」，按需开启并选择 App、屏幕、锁屏、时间段或充电状态。\n\n"
+                + "• 每条指令的条件独立保存，互不影响；支持「复制 / 粘贴」套用到其它指令。\n"
+                + "• 新建的指令需先保存一次，重新进入编辑页后才会出现条件卡片。\n"
+                + "• 本页读取状态、导入导出条件需要 root；在编辑页内设置条件不需要 root。\n"
+                + "• 小布指令升级后若提示「未适配此版本」，请等待模块更新。\n\n"
+                + "项目地址：" + URL_GITHUB + "\n作者酷安：" + URL_COOLAPK;
+        new AlertDialog.Builder(this)
+                .setTitle(firstRun ? "欢迎使用 小布指令hook" : "使用说明")
+                .setMessage(text)
+                .setPositiveButton("知道了", null)
+                .setNeutralButton("复制全部", (d, w) -> {
+                    copyText(text);
+                    Toast.makeText(this, "已复制", Toast.LENGTH_SHORT).show();
+                })
+                .show();
+    }
+
+    private LinearLayout linkRow(String title, String sub, String url) {
+        LinearLayout row = clickableRow(title, sub, C_TEXT);
+        row.setOnClickListener(v -> openUrl(url));
+        row.setOnLongClickListener(v -> {
+            copyText(url);
+            Toast.makeText(this, "已复制链接", Toast.LENGTH_SHORT).show();
+            return true;
+        });
+        TextView arrow = new TextView(this);
+        arrow.setText("↗");
+        arrow.setTextSize(16);
+        arrow.setTextColor(C_BLUE);
+        arrow.setPadding(dp(10), 0, dp(2), 0);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.gravity = Gravity.CENTER_VERTICAL;
+        arrow.setLayoutParams(lp);
+        row.addView(arrow);
+        return row;
+    }
+
+    private void openUrl(String url) {
+        try {
+            Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+        } catch (Throwable t) {
+            copyText(url);
+            Toast.makeText(this, "没有可用浏览器，链接已复制到剪贴板", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void copyText(String text) {
+        try {
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("xiaobu_hook", text));
+        } catch (Throwable ignored) {
+        }
     }
 
     // ———————————————————— 数据加载 ————————————————————
@@ -607,7 +724,7 @@ public class SettingsActivity extends Activity {
         UpdateManager.checkLatest(this, (rel, err) -> main.post(() -> {
             checkingUpdate = false;
             if (err != null) {
-                tvUpdateState.setText("检查更新失败：" + err);
+                tvUpdateState.setText("检查更新失败：" + err + "（可点下方 GitHub Releases 手动下载）");
                 tvUpdateState.setTextColor(manual ? C_ORANGE : C_SUB);
                 if (manual) Toast.makeText(this, "检查更新失败：" + err, Toast.LENGTH_SHORT).show();
                 return;
@@ -829,6 +946,8 @@ public class SettingsActivity extends Activity {
         s.setTextColor(C_SUB);
         s.setPadding(0, dp(2), 0, 0);
         texts.addView(s);
+        texts.setLayoutParams(new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         row.addView(texts);
         return row;
     }

@@ -86,6 +86,11 @@ public final class AppRestarter {
         }
     }
 
+    /** 打开小布指令主界面（管理页「打开小布指令」按钮）。 */
+    public static boolean openTarget(Context ctx) {
+        return launchApp(ctx);
+    }
+
     /** 重新拉起小布主界面，使「停止」变成真正的「重启」。 */
     private static boolean launchApp(Context ctx) {
         try {
