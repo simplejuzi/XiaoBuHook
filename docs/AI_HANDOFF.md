@@ -274,7 +274,7 @@
   - `module.prop`：`name`、`description`、`minApiVersion=101`、`targetApiVersion=102`、`staticScope=true`
   - `java_init.list`：`com.xiaobu.condition.HookEntry`
   - `scope.list`：`com.coloros.shortcuts`
-- 版本号：`app/build.gradle` 的 `versionCode` / `versionName`；当前 v5.0.2（19）。
+- 版本号：`app/build.gradle` 的 `versionCode` / `versionName`；当前 v5.0.3（20）。
 - 发版步骤：
   1. 改版本号 + 更新 `module.prop` description（如功能变化）+ README 更新日志 + `docs/coolapk-post.md`；
   2. `./gradlew assembleDebug`，把 APK 重命名并上传到 GitHub Releases（tag `vX.Y.Z`，asset 必须包含 `.apk`，`UpdateManager` 才能匹配下载）；
@@ -294,7 +294,7 @@
 
 ### 6.2 预期日志
 
-- 启动：`BOOT v5.0.2 pid=.. proc=.. app=17.8.0 ...`，`HOOK e16.a OK / lw5.B OK / tr.i OK / wx5.a0 OK / edit.b(call) OK` 等；
+- 启动：`BOOT v5.0.3 pid=.. proc=.. app=17.8.0 ...`，`HOOK e16.a OK / lw5.B OK / tr.i OK / wx5.a0 OK / edit.b(call) OK` 等；
 - 编辑页打开：`COUI 条件卡片注入 OK, #id new=...`；
 - 点击来电：`HOOK edit.b(call) OK`，弹层打开；
 - 勾选联系人：`来电联系人保存 #id contacts=N ok=true`；
@@ -303,7 +303,7 @@
 - 名单未命中：`CALL 来电 #id 号码=... 不在名单(N人) → 跳过本次指令`；
 - 挂断：`CALL 通话结束：已恢复 ringer=...`。
 
-### 6.3 v5.0.2 / v4.8 微信来电验证点（截至 2026-12-19 未验证）
+### 6.3 v5.0.3 / v4.8 微信来电验证点（截至 2026-12-19 未验证）
 
 1. 「如果」触发条件选择器里是否出现「微信语音/视频来电」（分类应在「通话」附近）；选择后是否直接出现在自动指令的「如果」列表，保存、退出重进仍在；
 2. 添加后右上角「完成」按钮是否可用、能保存；保存后模块 App 是否收到广播，管理页「自动指令开启数」是否与 `xb_wechat_ring.json` 一致；通知使用权是否已开启；

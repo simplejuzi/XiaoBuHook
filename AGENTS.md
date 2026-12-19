@@ -12,7 +12,7 @@
 - **作用域**：仅 **小布指令**（`com.coloros.shortcuts`）
 - **适配版本**：小布指令 **17.8.0**（ColorOS 17 / 一加 16 实测；其他版本未测试）
 - **仓库**：<https://github.com/simplejuzi/XiaoBuHook>
-- **当前版本**：`5.0.2`（`versionCode 19`）
+- **当前版本**：`5.0.3`（`versionCode 20`）
 
 功能有三块（外加一个模块管理页）：
 
@@ -87,7 +87,7 @@ ANDROID_HOME=/path/to/android-sdk GRADLE_USER_HOME=/path/to/gradle-home ./gradle
 | `WeChatRingConfig.java` / `WeChatRingStore.java` | 由自定义触发条件推导出的指令 id 集合 / 持久化 `xb_wechat_ring.json`（小布私有目录）。 |
 | `WeChatTriggerHelper.java` / `WeChatTriggerBridge.java` | 注入触发选择器与规则过滤、微信来电事件广播、按触发条件查找并执行指令（`lw5.B`）。 |
 | `WeChatConfigSync.java` / `WeChatConfigReceiver.java` | 保存 hook / reconcile → 模块 App 的显式广播（带 token）与接收器，同步「是否有已保存指令带微信触发条件」，不依赖 root 读取小布目录。 |
-| `SettingsActivity.java` | 模块管理页（状态、日志、条件列表、导入导出、微信已开启指令数/权限入口/监听日志、使用说明/关于/链接、更新入口）。 |
+| `SettingsActivity.java` | 模块管理页（状态、日志、条件列表、导入导出、微信已开启指令数/权限入口/监听日志/复制完整日志、使用说明/关于/链接、更新入口）。 |
 | `ForegroundApp.java` | 前台 App 检测（OplusActivityManager 多路 → ActivityManager → UsageStats 兜底）。 |
 | `Coui.java` | 从小布资源取 COUI 颜色/字体/圆角，带色值兜底（避免主题 attr 解析成洋红）。 |
 | `Shell.java` | 管理页 root shell（读写小布私有文件）；集中定义 `xb_conditions.json` / `xb_call_ring.json` / `xb_diag.txt` / `xb_last_check.txt` 路径。 |
@@ -118,7 +118,7 @@ ANDROID_HOME=/path/to/android-sdk GRADLE_USER_HOME=/path/to/gradle-home ./gradle
 
 ## 6. 当前状态 & 待办（重要）
 
-- **v5.0.2 微信触发条件尚未真机验证**：需要确认「如果」触发条件选择器出现「微信语音/视频来电」、选择后能保存并重进仍在、保存时广播能同步到模块 App、微信来电时能触发响铃并执行「就」任务、普通微信消息不误触发。v5.0.2 将「视频通话 / 语音通话 / 视频电话 / 语音电话」作为强关键字直接触发。
+- **v5.0.3 微信触发条件尚未真机验证**：需要确认「如果」触发条件选择器出现「微信语音/视频来电」、选择后能保存并重进仍在、保存时广播能同步到模块 App、微信来电时能触发响铃并执行「就」任务、普通微信消息不误触发。v5.0.2 将「视频通话 / 语音通话 / 视频电话 / 语音电话」作为强关键字直接触发；v5.0.3 增加管理页「复制日志（微信 + 小布运行）」。
 - **v4.8 微信语音/视频来电响铃尚未真机验证**：需要确认通知使用权开启后能收到 `com.tencent.mm` 通知、真实微信语音/视频来电是否被识别、静音/振动下切响铃与提音量是否生效、普通微信消息不误触发、通话结束后响铃模式/免打扰恢复且音量不恢复、真实蜂窝来电不冲突。
 - **v4.7 新增的电量条件尚未真机验证**：需要确认编辑页电量卡片能显示、滑块阈值保存后重进仍在、判定时「低于 / 不低于」边界正确、读取不到电量时按不满足处理并能在日志看到原因。
 - **v4.6.3 尚未真机验证完整链路**（截至 2026-12-19）：编辑页来电点击 hook 是否命中、弹层里切换来电/未接来电能否回写并保存、系统通讯录多选 `ClipData` 返回、来电时 root 读号码、静音→响铃是否立即生效、免打扰恢复、广播注册等，都需要真机按 `docs/AI_HANDOFF.md` §6 的清单走一遍。
