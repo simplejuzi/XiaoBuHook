@@ -5,7 +5,7 @@ import android.util.Log;
 import org.json.JSONObject;
 
 /**
- * 单条自动指令的「微信语音/视频来电响铃」配置。
+ * 由自动指令「如果」里的「微信语音/视频来电」触发条件推导出的标记。
  */
 public final class WeChatRingConfig {
 

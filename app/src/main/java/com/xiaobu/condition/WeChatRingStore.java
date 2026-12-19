@@ -14,9 +14,9 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * 按「单条自动指令」存储微信语音/视频来电响铃开关，文件在小布私有目录
- * files/xb_wechat_ring.json。编辑页写入，模块 App 的通知监听服务通过广播同步
- * 「当前是否有任意指令开启」状态。
+ * 按「单条自动指令」缓存带「微信语音/视频来电」触发条件的指令 id，文件在小布私有目录
+ * files/xb_wechat_ring.json。由保存 hook / reconcile 写入，模块 App 的通知监听服务
+ * 通过广播同步「当前是否有任意指令带该触发条件」状态。
  */
 public final class WeChatRingStore {
 

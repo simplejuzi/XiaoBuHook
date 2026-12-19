@@ -21,7 +21,7 @@
         android:value="true" />
     <meta-data
         android:name="xposeddescription"
-        android:value="小布指令自动指令条件拦截（前台App/屏幕/锁屏/时间段/充电/电量）+ 自动指令内开启来电/微信语音视频来电自动响铃。" />
+        android:value="小布指令自动指令条件拦截（前台App/屏幕/锁屏/时间段/充电/电量）+ 「如果」触发条件支持微信语音/视频来电自动响铃。" />
     <meta-data
         android:name="xposedminversion"
         android:value="82" />

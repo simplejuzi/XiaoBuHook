@@ -319,6 +319,7 @@ final class WeChatCallMonitor {
             log(service, "命中微信来电 key=" + sbn.getKey() + "，切换响铃");
             Context app = service.getApplicationContext();
             WORKER.execute(() -> apply(app));
+            WeChatTriggerBridge.fire(service);
         } else {
             log(service, "微信来电仍在响铃 key=" + sbn.getKey());
         }
