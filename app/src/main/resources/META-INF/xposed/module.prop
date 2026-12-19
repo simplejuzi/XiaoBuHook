@@ -1,6 +1,6 @@
 # 小布指令自动指令条件拦截模块
 name=小布指令hook
-description=为小布指令的自动指令增加执行条件（前台 App / 屏幕 / 锁屏 / 时间段 / 充电状态）与来电联系人过滤自动响铃
+description=为小布指令的自动指令增加执行条件（前台 App / 屏幕 / 锁屏 / 时间段 / 充电状态 / 电量阈值）与来电联系人过滤自动响铃
 minApiVersion=101
 targetApiVersion=102
 staticScope=true

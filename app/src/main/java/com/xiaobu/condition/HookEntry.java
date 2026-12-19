@@ -498,15 +498,17 @@ public class HookEntry extends XposedModule {
         if (cache.probe != null) fg.addAll(cache.probe.pkgs);
 
         Context ctx = currentAppContext();
+        int batteryPct = cond.batteryEnabled ? BatteryProbe.percent(ctx) : -1;
         String reason = cond.check(fg, isScreenOn(ctx), isLocked(ctx),
-                Config.currentMinute(), isCharging(ctx));
+                Config.currentMinute(), isCharging(ctx), batteryPct);
         Log.i(Config.TAG, "[" + where + "] #" + id
                 + " enabled=" + cond.enabled
                 + " bl=" + (cond.blacklistEnabled ? cond.blacklistApps : "-")
                 + " wl=" + (cond.whitelistEnabled ? cond.whitelistApps : "-")
+                + " 电量=" + (cond.batteryEnabled ? batteryPct + "%" : "-")
                 + " 前台=" + (cache.probe == null ? "未探测" : cache.probe.describeShort())
                 + " => " + (reason == null ? "放行" : "拦截(" + reason + ")"));
-        writeLastCheck(where, id, cond, cache.probe, reason);
+        writeLastCheck(where, id, cond, cache.probe, batteryPct, reason);
         return reason;
     }
 
@@ -550,7 +552,7 @@ public class HookEntry extends XposedModule {
 
     /** 把最近一次判定写到小布私有目录，供编辑页诊断区直接显示。 */
     private void writeLastCheck(String where, int id, Config cond,
-                                ForegroundApp.Probe probe, String reason) {
+                                ForegroundApp.Probe probe, int batteryPct, String reason) {
         try {
             if (store == null || store.getFile().getParentFile() == null) return;
             java.io.File f = new java.io.File(store.getFile().getParentFile(), "xb_last_check.txt");
@@ -558,6 +560,7 @@ public class HookEntry extends XposedModule {
                     .format(new java.util.Date())
                     + " " + where + " #" + id
                     + " apps=" + cond.blacklistApps
+                    + " 电量=" + (cond.batteryEnabled ? batteryPct + "%" : "-")
                     + " 前台=" + (probe == null ? "无" : probe.describeShort())
                     + " => " + (reason == null ? "放行" : "拦截(" + reason + ")");
             try (java.io.FileOutputStream fos = new java.io.FileOutputStream(f, false)) {

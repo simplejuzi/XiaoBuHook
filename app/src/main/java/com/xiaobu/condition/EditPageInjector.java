@@ -418,6 +418,32 @@ public final class EditPageInjector {
         chargeCard.addView(chargeExtra);
         body.addView(chargeCard);
 
+        // —— ⑦ 电量 ——
+        final LinearLayout batteryCard = groupCard(c);
+        final Switch swBattery = makeSwitch(c);
+        swBattery.setChecked(draft.batteryEnabled);
+        batteryCard.addView(condHeader(c, "量", "电量",
+                "按当前电量百分比执行", swBattery));
+        final LinearLayout batteryExtra = new LinearLayout(c);
+        batteryExtra.setOrientation(LinearLayout.VERTICAL);
+        final PillGroup batteryTabs = new PillGroup(c,
+                new String[]{"低于", "不低于"}, draft.batteryMode == 2 ? 1 : 0, null);
+        batteryExtra.addView(batteryTabs.view, pillRowLp(c));
+        volumeRow(c, batteryExtra, "电量阈值", Config.clampPct(draft.batteryThreshold),
+                val -> {
+                    draft.batteryThreshold = Config.clampPct(val);
+                    entrySummary.setText(summaryText(c, draft));
+                });
+        TextView batteryHint = new TextView(c);
+        batteryHint.setText("例：选「低于」并把阈值拖到 20，电量小于 20% 时才执行");
+        batteryHint.setTextSize(12);
+        batteryHint.setTextColor(Coui.textTertiary(c));
+        batteryHint.setPadding(0, Coui.dp(c, 8), 0, 0);
+        batteryExtra.addView(batteryHint);
+        batteryExtra.setVisibility(draft.batteryEnabled ? View.VISIBLE : View.GONE);
+        batteryCard.addView(batteryExtra);
+        body.addView(batteryCard);
+
         // —— 检测失败策略 ——
         final LinearLayout failCard = groupCard(c);
         failCard.addView(rowTitle(c, "前台检测失败时"));
@@ -582,6 +608,13 @@ public final class EditPageInjector {
             refreshComboVisibility.run();
             refreshSummary.run();
         });
+        swBattery.setOnCheckedChangeListener((b, checked) -> {
+            draft.batteryEnabled = checked;
+            batteryExtra.setVisibility(checked ? View.VISIBLE : View.GONE);
+            if (checked) autoEnable.run();
+            refreshComboVisibility.run();
+            refreshSummary.run();
+        });
 
         comboTabs.setOnChange(() -> {
             draft.anyMatch = comboTabs.getIndex() == 1;
@@ -597,6 +630,10 @@ public final class EditPageInjector {
         });
         chargeTabs.setOnChange(() -> {
             draft.chargeMode = chargeTabs.getIndex() == 1 ? 2 : 1;
+            refreshSummary.run();
+        });
+        batteryTabs.setOnChange(() -> {
+            draft.batteryMode = batteryTabs.getIndex() == 1 ? 2 : 1;
             refreshSummary.run();
         });
         failTabs.setOnChange(() -> draft.blockWhenUnknown = failTabs.getIndex() == 1);
@@ -662,7 +699,9 @@ public final class EditPageInjector {
                     + " wl=" + draft.whitelistEnabled + draft.whitelistApps
                     + " screen=" + draft.screenEnabled + draft.screenMode
                     + " lock=" + draft.lockEnabled + draft.lockMode
-                    + " time=" + draft.timeEnabled + " ok=" + ok);
+                    + " time=" + draft.timeEnabled
+                    + " battery=" + draft.batteryEnabled + draft.batteryMode
+                    + "@" + draft.batteryThreshold + "% ok=" + ok);
         });
 
         dialog.show();
@@ -1737,7 +1776,9 @@ public final class EditPageInjector {
             } catch (Throwable t) {
                 cur = "探测异常: " + t;
             }
+            int batteryPct = BatteryProbe.percent(c);
             final String text = "当前前台：" + cur
+                    + "\n当前电量：" + (batteryPct < 0 ? "读取失败" : batteryPct + "%")
                     + "\n最近判定：" + (last == null ? "（还没执行过带条件的指令）" : last)
                     + "\n运行日志：\n" + (trace == null ? "（空）" : trace);
             tv.post(() -> tv.setText(text));
@@ -2048,6 +2089,10 @@ public final class EditPageInjector {
             part(sb, Config.fmt(cfg.allowStartMinute) + "~" + Config.fmt(cfg.allowEndMinute));
         }
         if (cfg.chargeEnabled) part(sb, cfg.chargeMode == 2 ? "未充电" : "充电时");
+        if (cfg.batteryEnabled) {
+            int pct = Config.clampPct(cfg.batteryThreshold);
+            part(sb, cfg.batteryMode == 2 ? "电量≥" + pct + "%" : "电量<" + pct + "%");
+        }
         if (sb.length() == 0) {
             return cfg.enabled ? "已启用（未选具体条件，等同不限制）" : "已配置，未启用拦截";
         }

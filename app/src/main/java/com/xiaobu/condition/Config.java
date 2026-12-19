@@ -58,6 +58,13 @@ public final class Config {
     /** 1 = 仅充电时执行，2 = 仅未充电时执行。 */
     public int chargeMode = 1;
 
+    // —— ⑦ 电量 ——
+    public boolean batteryEnabled = false;
+    /** 1 = 电量低于阈值时执行，2 = 电量不低于阈值时执行。 */
+    public int batteryMode = 1;
+    /** 电量阈值（0-100）。 */
+    public int batteryThreshold = 20;
+
     public Config() {
     }
 
@@ -65,7 +72,8 @@ public final class Config {
     public boolean hasContent() {
         return enabled || blacklistEnabled || !blacklistApps.isEmpty()
                 || whitelistEnabled || !whitelistApps.isEmpty()
-                || screenEnabled || lockEnabled || timeEnabled || chargeEnabled;
+                || screenEnabled || lockEnabled || timeEnabled || chargeEnabled
+                || batteryEnabled;
     }
 
     /** 有几条子条件处于启用状态。 */
@@ -77,6 +85,7 @@ public final class Config {
         if (lockEnabled) n++;
         if (timeEnabled) n++;
         if (chargeEnabled) n++;
+        if (batteryEnabled) n++;
         return n;
     }
 
@@ -141,6 +150,12 @@ public final class Config {
                 c.allowStartMinute = time.optInt("start", 0);
                 c.allowEndMinute = time.optInt("end", 1439);
             }
+            JSONObject battery = o.optJSONObject("battery");
+            if (battery != null) {
+                c.batteryEnabled = battery.optBoolean("enabled", false);
+                c.batteryMode = battery.optInt("mode", 1) == 2 ? 2 : 1;
+                c.batteryThreshold = clampPct(battery.optInt("threshold", 20));
+            }
         } catch (Throwable t) {
             Log.e(TAG, "parse config error", t);
         }
@@ -179,6 +194,12 @@ public final class Config {
             charge.put("enabled", chargeEnabled);
             charge.put("mode", chargeMode);
             o.put("charge", charge);
+
+            JSONObject battery = new JSONObject();
+            battery.put("enabled", batteryEnabled);
+            battery.put("mode", batteryMode == 2 ? 2 : 1);
+            battery.put("threshold", clampPct(batteryThreshold));
+            o.put("battery", battery);
             return o.toString(2);
         } catch (Throwable t) {
             Log.e(TAG, "build config json error", t);
@@ -190,6 +211,10 @@ public final class Config {
         JSONArray a = new JSONArray();
         for (String p : set) a.put(p);
         return a;
+    }
+
+    public static int clampPct(int v) {
+        return Math.max(0, Math.min(100, v));
     }
 
     /** 单条条件的判定结果。 */
@@ -211,10 +236,12 @@ public final class Config {
      * @param locked    是否处于锁屏
      * @param nowMinute 当前时间（当天分钟数）
      * @param charging  是否正在充电
+     * @param batteryPct 当前电量百分比（0-100，-1 = 读取失败）
      * @return null = 放行；非 null = 拦截原因
      */
     public String check(Set<String> fgPkgs, boolean screenOn,
-                        boolean locked, int nowMinute, boolean charging) {
+                        boolean locked, int nowMinute, boolean charging,
+                        int batteryPct) {
         if (!enabled) return null;
 
         boolean fgKnown = fgPkgs != null && !fgPkgs.isEmpty();
@@ -309,6 +336,25 @@ public final class Config {
             }
         }
 
+        if (batteryEnabled) {
+            tracked = true;
+            if (batteryPct < 0) {
+                append(fails, "电量读取失败");
+            } else {
+                int threshold = clampPct(batteryThreshold);
+                boolean ok = batteryMode == 2
+                        ? batteryPct >= threshold
+                        : batteryPct < threshold;
+                if (ok) {
+                    passed++;
+                } else {
+                    append(fails, batteryMode == 2
+                            ? "电量 " + batteryPct + "% 低于阈值 " + threshold + "%"
+                            : "电量 " + batteryPct + "% 不低于阈值 " + threshold + "%");
+                }
+            }
+        }
+
         if (!tracked) return null;
 
         if (anyMatch) {
@@ -352,6 +398,9 @@ public final class Config {
         c.allowEndMinute = allowEndMinute;
         c.chargeEnabled = chargeEnabled;
         c.chargeMode = chargeMode;
+        c.batteryEnabled = batteryEnabled;
+        c.batteryMode = batteryMode;
+        c.batteryThreshold = batteryThreshold;
         return c;
     }
 }

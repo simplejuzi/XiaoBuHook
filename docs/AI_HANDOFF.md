@@ -38,10 +38,11 @@
       "enabled": true, "anyMatch": false, "blockWhenUnknown": false, "logBlocked": true,
       "blacklistEnabled": true, "blacklistApps": ["com.tencent.mm"],
       "whitelistEnabled": false, "whitelistApps": [],
-      "screenEnabled": false, "screenMode": 0,
-      "lockEnabled": false, "lockMode": 1,
-      "timeEnabled": false, "allowStartMinute": 0, "allowEndMinute": 1439,
-      "chargeEnabled": false, "chargeMode": 1
+      "screen": {"enabled": false, "mode": 0},
+      "lock": {"enabled": false, "mode": 1},
+      "time": {"enabled": false, "start": 0, "end": 1439},
+      "charge": {"enabled": false, "mode": 1},
+      "battery": {"enabled": false, "mode": 1, "threshold": 20}
     }
   }
 }
@@ -60,6 +61,8 @@
   }
 }
 ```
+
+- 电量条件写在 `xb_conditions.json` 的 `battery` 对象里：`enabled`、`mode`（1 = 低于阈值，2 = 不低于阈值）、`threshold`（0–100，默认 20）。旧配置没有该对象时默认关闭。
 
 - `contacts` 为空 = 全部来电。
 - `enabled` / `restore` / `ringPct` / `mediaPct` 是 v4.6 及以前的兼容字段，现在弹层不再改音量/开关，仅 `restore` 默认 `true` 仍被 `CallRingController` 使用；`contacts` 是现在唯一核心数据。
@@ -113,7 +116,7 @@
 
 ## 3. 各功能实现细节
 
-### 3.1 执行条件（v4 基础功能，相对稳定）
+### 3.1 执行条件（v4 基础功能，v4.7 起含电量）
 
 - 注入：`HookEntry.hookEditPage` → `EditPageInjector.inject(activity, shortcutId, store, callRingStore, freshStart)`。
   - 先移除父容器中带 tag `xb_condition_card` / `xb_call_ring_card` 的旧视图（重进页面时避免重复）。
@@ -122,6 +125,8 @@
   - 应用选择器：搜索应用名/包名，点选即存；支持黑/白名单。
 - 判定：`Config.check()`；`ForegroundApp.probe()` 按 `OplusActivityManager.getRunningTasks` → `getAllTopAppInfos` → `getRunningAppProcesses` → `ActivityManager` → `UsageStatsManager` 顺序。
 - `blockWhenUnknown`：前台探测失败时，黑/白名单可配置「拦截」兜底。
+- v4.7 电量条件：`HookEntry.blockedReason` 在 `batteryEnabled` 时调用 `BatteryProbe.percent(ctx)`，把 0–100 的百分比（读取失败为 -1）传给 `Config.check(...)`；判定为「低于阈值」严格小于、「不低于阈值」大于等于。读取失败按不满足处理，拦截原因写「电量读取失败」，不套用前台检测的 `blockWhenUnknown`。
+- 电量读取：`BatteryProbe` 先用 `ACTION_BATTERY_CHANGED` 粘性广播的 `EXTRA_LEVEL/EXTRA_SCALE`，失败再回退 `BatteryManager.BATTERY_PROPERTY_CAPACITY`；不需要额外权限。编辑页弹层「调试信息」也会显示当前电量。
 
 ### 3.2 来电自动响铃（v4.6.x，最新改动集中在这里）
 
@@ -201,7 +206,7 @@
   - `module.prop`：`name`、`description`、`minApiVersion=101`、`targetApiVersion=102`、`staticScope=true`
   - `java_init.list`：`com.xiaobu.condition.HookEntry`
   - `scope.list`：`com.coloros.shortcuts`
-- 版本号：`app/build.gradle` 的 `versionCode` / `versionName`；当前 v4.6.3（13）。
+- 版本号：`app/build.gradle` 的 `versionCode` / `versionName`；当前 v4.7（14）。
 - 发版步骤：
   1. 改版本号 + 更新 `module.prop` description（如功能变化）+ README 更新日志 + `docs/coolapk-post.md`；
   2. `./gradlew assembleDebug`，把 APK 重命名并上传到 GitHub Releases（tag `vX.Y.Z`，asset 必须包含 `.apk`，`UpdateManager` 才能匹配下载）；
@@ -220,7 +225,7 @@
 
 ### 6.2 预期日志
 
-- 启动：`BOOT v4.6.3 pid=.. proc=.. app=17.8.0 ...`，`HOOK e16.a OK / lw5.B OK / tr.i OK / wx5.a0 OK / edit.b(call) OK` 等；
+- 启动：`BOOT v4.7 pid=.. proc=.. app=17.8.0 ...`，`HOOK e16.a OK / lw5.B OK / tr.i OK / wx5.a0 OK / edit.b(call) OK` 等；
 - 编辑页打开：`COUI 条件卡片注入 OK, #id new=...`；
 - 点击来电：`HOOK edit.b(call) OK`，弹层打开；
 - 勾选联系人：`来电联系人保存 #id contacts=N ok=true`；
@@ -229,7 +234,16 @@
 - 名单未命中：`CALL 来电 #id 号码=... 不在名单(N人) → 跳过本次指令`；
 - 挂断：`CALL 通话结束：已恢复 ringer=...`。
 
-### 6.3 v4.6.3 必须真机确认的点（截至 2026-12-19 未验证）
+### 6.3 v4.7 电量条件验证点（截至 2026-12-19 未验证）
+
+1. 编辑页条件弹层里「电量」卡片是否显示，开关、阈值滑块能否拖动并保存；
+2. 退出编辑页重新打开，阈值与「低于 / 不低于」是否保持；
+3. 电量低于阈值时放行、达到/超过阈值时拦截（或反向模式），边界值（等于阈值）符合「低于 = 严格小于」；
+4. 「调试信息」里当前电量与最近判定是否带电量，`xb_diag.txt` 是否有 `电量=xx%`；
+5. 电量读取失败（模拟异常）时是否按不满足处理并显示「电量读取失败」；
+6. 与其它条件按 AND / OR 组合时结果正确，复制 / 粘贴后电量条件也能带过去。
+
+### 6.4 v4.6.3 必须真机确认的点（截至 2026-12-19 未验证）
 
 1. `edit.b(call) OK` 是否出现；点击「来电」是否真的弹出我们的弹层而不是原生弹窗。
 2. 编辑页「来电」行下方是否出现「点击设置联系人与来电范围」提示（`findCallSubtitle` 是否能定位到副标题；若不显示需看 View 树调整）。
@@ -241,7 +255,7 @@
 8. 新建指令（id=0）配置后保存，临时槽是否正确迁移到新 id（检查 `xb_call_ring.json` / `xb_conditions.json` 及管理页统计）。
 9. 广播接收注册是否异常（Android 13+ `RECEIVER_EXPORTED` 标志）。
 
-### 6.4 历史踩坑（避免回归）
+### 6.5 历史踩坑（避免回归）
 
 - 宿主默认包类名必须同时尝试 `wx5` / `defpackage.wx5`；换版本可能换混淆名。
 - 颜色曾因主题 attr 解析成洋红 → 已改为 `Coui` 直接读资源 + 色值兜底。

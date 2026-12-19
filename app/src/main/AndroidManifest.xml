@@ -18,7 +18,7 @@
         android:value="true" />
     <meta-data
         android:name="xposeddescription"
-        android:value="小布指令自动指令条件拦截：为自动指令增加「前台App/屏幕状态/时间段」执行条件，例如打游戏时不自动跳转汽水音乐。" />
+        android:value="小布指令自动指令条件拦截：为自动指令增加「前台App/屏幕/锁屏/时间段/充电/电量」执行条件，例如打游戏时不自动跳转汽水音乐。" />
     <meta-data
         android:name="xposedminversion"
         android:value="82" />

@@ -12,12 +12,12 @@
 - **作用域**：仅 **小布指令**（`com.coloros.shortcuts`）
 - **适配版本**：小布指令 **17.8.0**（ColorOS 17 / 一加 16 实测；其他版本未测试）
 - **仓库**：<https://github.com/simplejuzi/XiaoBuHook>
-- **当前版本**：`4.6.3`（`versionCode 13`）
+- **当前版本**：`4.7`（`versionCode 14`）
 
 功能只有两块（外加一个模块管理页）：
 
 1. **每条自动指令独立的执行条件**
-   前台 App 黑名单 / 白名单、屏幕亮熄、锁屏解锁、时间段、充电状态；支持 AND / OR 与「检测失败兜底」。
+   前台 App 黑名单 / 白名单、屏幕亮熄、锁屏解锁、时间段、充电状态、电量阈值（低于 / 不低于）；支持 AND / OR 与「检测失败兜底」。
    在「小布指令 → 编辑自动指令」页里以 COUI 风格卡片 + 底部弹层呈现，按指令 id 保存在小布自己的私有目录。
 2. **来电自动响铃（联系人过滤）**
    在编辑页「如果」里点击原生「来电」触发项（行内带「点击设置联系人与来电范围」提示）打开自定义弹层：
@@ -79,6 +79,7 @@ ANDROID_HOME=/path/to/android-sdk GRADLE_USER_HOME=/path/to/gradle-home ./gradle
 | `CallRingConfig.java` / `CallRingStore.java` | 来电配置模型（`contacts` 名单、兼容字段、`matchNumber` 后 11 位 / `+86` 归一化、`addContact` 去重）/ 持久化 `xb_call_ring.json`（id=0 新建临时槽）。 |
 | `CallTriggerHelper.java` | 反射操作小布 `wx0`（specId=10015 来电触发）的 `ConfigSettingValue$ListOptionsValue`（`ringing` / `missed`）并刷新编辑页。 |
 | `CallRingController.java` | 来电运行期：通话状态广播（ringing 预取号码、idle 约 1.2s 后恢复）、`handleBeforeExecute` 判断是否来电指令 / 号码是否命中 / 强制响铃并关免打扰 / 挂断恢复、root `dumpsys telephony.registry` 读取来电号码（主线程回退 `TelephonyManager`+缓存）。 |
+| `BatteryProbe.java` | 当前电量百分比读取：`ACTION_BATTERY_CHANGED` 粘性广播优先，`BatteryManager` 兜底，失败返回 -1（无需额外权限）。 |
 | `SettingsActivity.java` | 模块管理页（状态、日志、条件列表、导入导出、使用说明/关于/链接、更新入口）。 |
 | `ForegroundApp.java` | 前台 App 检测（OplusActivityManager 多路 → ActivityManager → UsageStats 兜底）。 |
 | `Coui.java` | 从小布资源取 COUI 颜色/字体/圆角，带色值兜底（避免主题 attr 解析成洋红）。 |
@@ -101,13 +102,14 @@ ANDROID_HOME=/path/to/android-sdk GRADLE_USER_HOME=/path/to/gradle-home ./gradle
 - **改来电响铃行为**：`CallRingController.handleBeforeExecute`（执行前）与 `apply` / `restoreIfNeeded`（强制响铃/恢复）。
   注意：**不要再在模块里直接调音量**，音量交给小布「就」里的 `task_name_ringing_volume` / `task_name_media_volume`；
   但小布这些任务依赖 `alert_slider_mode` 正常，所以模块来电前会设置 `ringerMode=NORMAL` + 关闭免打扰（`INTERRUPTION_FILTER_ALL`），必要时 `settings put global alert_slider_mode 3`。
-- **新增一种执行条件**：`Config.java` 加字段与 `check()` 判定 → `EditPageInjector.showPanel` 加 UI → 更新 `Config.parse` 兼容旧数据 → 管理页摘要如需展示再改 `SettingsActivity`。
+- **新增一种执行条件**：`Config.java` 加字段与 `check()` 判定 → `EditPageInjector.showPanel` 加 UI → 更新 `Config.parse` 兼容旧数据 → 管理页摘要如需展示再改 `SettingsActivity` → 运行期需要系统数据的再加探测类（参考 `BatteryProbe.java`），并在 `HookEntry.blockedReason` 把数据传给 `Config.check`。
 - **适配小布新版本**：用 jadx 反编译小布 APK，按 `docs/AI_HANDOFF.md` 的类/方法表重新定位混淆类（`tr/e16/lw5/wx5/wx0` 等）与资源 id，更新各常量与 `findClass`；升级后先在真机看 `xb_diag.txt` 的 `BOOT/HOOK` 行确认每个 `hooked xxx OK`。
 
 ---
 
 ## 6. 当前状态 & 待办（重要）
 
+- **v4.7 新增的电量条件尚未真机验证**：需要确认编辑页电量卡片能显示、滑块阈值保存后重进仍在、判定时「低于 / 不低于」边界正确、读取不到电量时按不满足处理并能在日志看到原因。
 - **v4.6.3 尚未真机验证完整链路**（截至 2026-12-19）：编辑页来电点击 hook 是否命中、弹层里切换来电/未接来电能否回写并保存、系统通讯录多选 `ClipData` 返回、来电时 root 读号码、静音→响铃是否立即生效、免打扰恢复、广播注册等，都需要真机按 `docs/AI_HANDOFF.md` §6 的清单走一遍。
 - 小布没有通讯录权限 → 弹层内无法展示完整通讯录列表；多选依赖系统通讯录选择器，已选联系人仅在我们弹层里以蓝色勾选行展示。
 - 模块仅适配小布 17.8.0，其他版本不保证。

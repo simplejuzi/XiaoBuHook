@@ -8,6 +8,6 @@
 核心提醒：
 
 - 这是 LSPosed 模块（`com.xiaobu.condition`），作用域仅小布指令（`com.coloros.shortcuts`），适配 17.8.0；宿主类全部走反射，不要硬引用。
-- 当前版本 v4.6.3。功能：每条自动指令的执行条件 + 「如果 → 来电」联系人多选/自动响铃（音量用小布自带任务，模块只切响铃/关免打扰/挂断恢复）。
+- 当前版本 v4.7。功能：每条自动指令的执行条件（含电量阈值）+ 「如果 → 来电」联系人多选/自动响铃（音量用小布自带任务，模块只切响铃/关免打扰/挂断恢复）。
 - 修改后同步 `app/build.gradle` 版本号、`README.md` 更新日志、`docs/coolapk-post.md`；构建用 `./gradlew assembleDebug --no-daemon`。
-- v4.6.3 全链路尚未真机验证，清单见 `docs/AI_HANDOFF.md` §6。
+- v4.7 电量条件、v4.6.3 来电全链路均尚未真机验证，清单见 `docs/AI_HANDOFF.md` §6。
