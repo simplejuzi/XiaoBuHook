@@ -145,7 +145,10 @@ final class WeChatCallMonitor {
             if (n == null) return;
             boolean call = isWeChatCall(sbn);
             logNotification(service, sbn, call);
-            if (!isEnabled(service)) return;
+            if (!isEnabled(service)) {
+                if (call) log(service, "识别到微信来电但 any_enabled=false，未联动");
+                return;
+            }
             if (call) {
                 onCall(service, sbn);
             } else if (active) {
@@ -185,19 +188,33 @@ final class WeChatCallMonitor {
             if (n == null) return false;
             Bundle extras = n.extras;
             String title = text(extras, Notification.EXTRA_TITLE);
+            String titleBig = text(extras, Notification.EXTRA_TITLE_BIG);
             String body = text(extras, Notification.EXTRA_TEXT);
             String big = text(extras, Notification.EXTRA_BIG_TEXT);
             String sub = text(extras, Notification.EXTRA_SUB_TEXT);
             String summary = text(extras, Notification.EXTRA_SUMMARY_TEXT);
             String info = text(extras, Notification.EXTRA_INFO_TEXT);
-            String all = (title + " " + body + " " + big + " " + sub + " "
-                    + summary + " " + info + " " + (n.tickerText == null ? "" : n.tickerText))
+            String lines = "";
+            try {
+                CharSequence[] arr = extras == null ? null
+                        : extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES);
+                if (arr != null) {
+                    StringBuilder sb = new StringBuilder();
+                    for (CharSequence cs : arr) {
+                        if (cs != null) sb.append(' ').append(cs);
+                    }
+                    lines = sb.toString();
+                }
+            } catch (Throwable ignored) {
+            }
+            String all = (title + " " + titleBig + " " + body + " " + big + " "
+                    + sub + " " + summary + " " + info + " " + lines + " "
+                    + (n.tickerText == null ? "" : n.tickerText))
                     .toLowerCase(Locale.ROOT);
 
-            // 普通消息不要误触发；群消息里也可能出现“语音”等字眼
+            // 只排除确定不是“来电中”的通知；微信来电通知本身可能带“通话中/等待接听”
             if (containsAny(all, "未接来电", "未接听", "已取消", "已结束",
-                    "已拒绝", "通话结束", "已挂断", "正在呼叫", "等待对方",
-                    "等待接听", "正在接通", "对方忙", "对方拒绝", "通话中")) {
+                    "已拒绝", "通话结束", "已挂断", "对方拒绝")) {
                 return false;
             }
 
@@ -220,13 +237,34 @@ final class WeChatCallMonitor {
             boolean groupSummary = (n.flags & Notification.FLAG_GROUP_SUMMARY) != 0;
             if (groupSummary) return false;
 
-            boolean keyword = containsAny(all, "视频通话", "语音通话", "视频聊天",
-                    "语音聊天", "视频来电", "语音来电", "微信电话");
+            // 用户确认的真实微信关键字：视频通话 / 语音通话
+            boolean strongKeyword = containsAny(all, "视频通话", "语音通话", "视频电话", "语音电话");
+            boolean otherKeyword = containsAny(all, "视频聊天", "语音聊天",
+                    "视频来电", "语音来电", "微信电话");
+            boolean keywordAtHead = equalsOrStartsWithAny(title, "视频通话", "语音通话",
+                    "视频电话", "语音电话")
+                    || equalsOrStartsWithAny(titleBig, "视频通话", "语音通话",
+                    "视频电话", "语音电话")
+                    || equalsOrStartsWithAny(body, "视频通话", "语音通话",
+                    "视频电话", "语音电话")
+                    || equalsOrStartsWithAny(big, "视频通话", "语音通话",
+                    "视频电话", "语音电话")
+                    || equalsOrStartsWithAny(sub, "视频通话", "语音通话",
+                    "视频电话", "语音电话");
             boolean invite = containsAny(all, "邀请你") && containsAny(all, "视频", "语音");
 
             if (categoryCall || fullScreen || channelCall) return true;
+            if (strongKeyword) return true;
+            if (otherKeyword && (ongoing || high
+                    || containsAny(all, "邀请", "来电", "接听", "接通", "拨打"))) {
+                return true;
+            }
+            if (keywordAtHead) return true;
+            if (containsAny(all, "正在呼叫", "等待对方", "等待接听",
+                    "正在接通", "对方忙", "通话中")) {
+                return false;
+            }
             if (messageCategory) return false;
-            if (keyword && (ongoing || high)) return true;
             return invite;
         } catch (Throwable t) {
             return false;
@@ -247,6 +285,15 @@ final class WeChatCallMonitor {
         if (s == null) return false;
         for (String n : needles) {
             if (n != null && !n.isEmpty() && s.contains(n)) return true;
+        }
+        return false;
+    }
+
+    private static boolean equalsOrStartsWithAny(String s, String... needles) {
+        if (s == null) return false;
+        String t = s.trim();
+        for (String n : needles) {
+            if (n != null && !n.isEmpty() && (t.equals(n) || t.startsWith(n))) return true;
         }
         return false;
     }
@@ -284,6 +331,7 @@ final class WeChatCallMonitor {
             } catch (Throwable ignored) {
             }
             log(service, "通知 call=" + call
+                    + " enabled=" + isEnabled(service)
                     + " key=" + sbn.getKey()
                     + " channel=" + channel
                     + " category=" + (n == null ? "?" : n.category)

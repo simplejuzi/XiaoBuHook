@@ -18,6 +18,7 @@ public class WeChatConfigReceiver extends BroadcastReceiver {
             if (!WeChatConfigSync.TOKEN.equals(intent.getStringExtra(WeChatConfigSync.EXTRA_TOKEN))) return;
             boolean any = intent.getBooleanExtra(WeChatConfigSync.EXTRA_ANY, false);
             WeChatCallMonitor.setAnyInstructionEnabled(context, any);
+            WeChatCallMonitor.log(context, "收到配置同步 any_enabled=" + any);
         } catch (Throwable ignored) {
         }
     }
