@@ -21,7 +21,7 @@
         android:value="true" />
     <meta-data
         android:name="xposeddescription"
-        android:value="小布指令自动指令条件拦截（前台App/屏幕/锁屏/时间段/充电/电量）+ 来电与微信语音/视频来电自动响铃。" />
+        android:value="小布指令自动指令条件拦截（前台App/屏幕/锁屏/时间段/充电/电量）+ 自动指令内开启来电/微信语音视频来电自动响铃。" />
     <meta-data
         android:name="xposedminversion"
         android:value="82" />
@@ -47,6 +47,15 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- 自动指令编辑页 → 模块 App 的微信来电开关同步 -->
+        <receiver
+            android:name=".WeChatConfigReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.xiaobu.condition.WECHAT_CONFIG" />
+            </intent-filter>
+        </receiver>
 
         <!-- 微信语音/视频来电监听（系统通知使用权） -->
         <service

@@ -30,7 +30,7 @@ final class WeChatCallMonitor {
 
     static final String TAG = "WECHAT";
     static final String PREF = "xb_wechat";
-    static final String KEY_ENABLED = "enabled";
+    static final String KEY_ENABLED = "any_enabled";
     static final String LOG_FILE = "xb_wechat_diag.txt";
     static final String WECHAT_PKG = "com.tencent.mm";
 
@@ -68,13 +68,13 @@ final class WeChatCallMonitor {
         if (ctx == null) return false;
         try {
             SharedPreferences sp = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE);
-            return sp.getBoolean(KEY_ENABLED, true);
+            return sp.getBoolean(KEY_ENABLED, false);
         } catch (Throwable t) {
-            return true;
+            return false;
         }
     }
 
-    static void setEnabled(Context ctx, boolean enabled) {
+    static void setAnyInstructionEnabled(Context ctx, boolean enabled) {
         if (ctx == null) return;
         try {
             ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)

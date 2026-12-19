@@ -37,6 +37,7 @@ public class HookEntry extends XposedModule {
 
     private volatile ConditionStore store;
     private volatile CallRingStore callRingStore;
+    private volatile WeChatRingStore weChatRingStore;
     private volatile ClassLoader appClassLoader;
 
     @Override
@@ -48,6 +49,8 @@ public class HookEntry extends XposedModule {
         appClassLoader = param.getClassLoader();
         store = new ConditionStore(currentAppContext());
         callRingStore = new CallRingStore(currentAppContext());
+        weChatRingStore = new WeChatRingStore(currentAppContext());
+        WeChatConfigSync.push(currentAppContext(), weChatRingStore);
         CallRingController.init(currentAppContext());
         Context bootCtx = currentAppContext();
         Diag.log(bootCtx, "BOOT", "v4.6 pid=" + android.os.Process.myPid()
@@ -383,6 +386,26 @@ public class HookEntry extends XposedModule {
         } catch (Throwable t) {
             Log.e(Config.TAG, "迁移来电响铃配置失败", t);
         }
+        if (weChatRingStore == null) {
+            synchronized (this) {
+                if (weChatRingStore == null) {
+                    weChatRingStore = new WeChatRingStore(ctx);
+                }
+            }
+        }
+        try {
+            if (weChatRingStore.has(0)) {
+                WeChatRingConfig cfg = weChatRingStore.get(0);
+                weChatRingStore.put(newId, cfg);
+                weChatRingStore.remove(0);
+                boolean ok = weChatRingStore.save();
+                WeChatConfigSync.push(ctx, weChatRingStore);
+                Log.i(Config.TAG, "新建指令 #" + newId + " 绑定微信来电响铃 ok=" + ok);
+                Diag.log(ctx, "MIGRATE", "微信来电响铃 #0 -> #" + newId + " ok=" + ok);
+            }
+        } catch (Throwable t) {
+            Log.e(Config.TAG, "迁移微信来电响铃配置失败", t);
+        }
     }
 
     // ———————————————————— 诊断：只记录轨迹，不改变行为 ————————————————————
@@ -643,7 +666,9 @@ public class HookEntry extends XposedModule {
                             || chain.getArgs().get(0) == null;
                     ensureStore();
                     ensureCallRingStore();
-                    EditPageInjector.inject(activity, shortcutId, store, callRingStore, freshStart);
+                    ensureWeChatRingStore();
+                    EditPageInjector.inject(activity, shortcutId, store, callRingStore,
+                            weChatRingStore, freshStart);
                 } catch (Throwable t) {
                     Log.e(Config.TAG, "编辑页注入异常", t);
                 }
@@ -738,6 +763,18 @@ public class HookEntry extends XposedModule {
             }
         } else {
             callRingStore.reload();
+        }
+    }
+
+    private void ensureWeChatRingStore() {
+        if (weChatRingStore == null) {
+            synchronized (this) {
+                if (weChatRingStore == null) {
+                    weChatRingStore = new WeChatRingStore(currentAppContext());
+                }
+            }
+        } else {
+            weChatRingStore.reload();
         }
     }
 

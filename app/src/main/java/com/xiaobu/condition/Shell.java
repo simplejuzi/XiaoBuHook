@@ -24,6 +24,7 @@ final class Shell {
     static final String DIAG_FILE = FILES_DIR + "/xb_diag.txt";
     static final String LAST_FILE = FILES_DIR + "/xb_last_check.txt";
     static final String CALL_FILE = FILES_DIR + "/xb_call_ring.json";
+    static final String WECHAT_FILE = FILES_DIR + "/xb_wechat_ring.json";
 
     private Shell() {
     }

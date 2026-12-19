@@ -62,6 +62,7 @@ public final class EditPageInjector {
     private static final int ID_RECYCLER_VIEW = 0x7f0904e0; // R.id.recycler_view
     private static final String TAG_CARD = "xb_condition_card";
     private static final String TAG_CALL_CARD = "xb_call_ring_card";
+    private static final String TAG_WECHAT_CARD = "xb_wechat_card";
     public static final int REQ_CONTACT = 0x58A1;
 
     public static void inject(final Activity activity, final int shortcutId,
@@ -77,6 +78,12 @@ public final class EditPageInjector {
     public static void inject(final Activity activity, final int shortcutId,
                               final ConditionStore store, final CallRingStore callStore,
                               final boolean freshStart) {
+        inject(activity, shortcutId, store, callStore, null, freshStart);
+    }
+
+    public static void inject(final Activity activity, final int shortcutId,
+                              final ConditionStore store, final CallRingStore callStore,
+                              final WeChatRingStore weChatStore, final boolean freshStart) {
         if (activity == null) return;
         final boolean isNew = shortcutId <= 0;
         if (isNew && freshStart) {
@@ -97,6 +104,15 @@ public final class EditPageInjector {
             } catch (Throwable t) {
                 Log.w(Config.TAG, "清理临时来电响铃配置失败: " + t.getMessage());
             }
+            try {
+                if (weChatStore != null && weChatStore.has(0)) {
+                    weChatStore.remove(0);
+                    weChatStore.save();
+                    WeChatConfigSync.push(activity, weChatStore);
+                }
+            } catch (Throwable t) {
+                Log.w(Config.TAG, "清理临时微信来电配置失败: " + t.getMessage());
+            }
         }
         activity.runOnUiThread(() -> {
             try {
@@ -108,7 +124,8 @@ public final class EditPageInjector {
                 ViewGroup container = (ViewGroup) rv.getParent();
                 for (int i = container.getChildCount() - 1; i >= 0; i--) {
                     Object tag = container.getChildAt(i).getTag();
-                    if (TAG_CARD.equals(tag) || TAG_CALL_CARD.equals(tag)) {
+                    if (TAG_CARD.equals(tag) || TAG_CALL_CARD.equals(tag)
+                            || TAG_WECHAT_CARD.equals(tag)) {
                         container.removeViewAt(i);
                     }
                 }
@@ -121,6 +138,17 @@ public final class EditPageInjector {
                         Coui.dp(activity, 16), Coui.dp(activity, 4));
                 card.setLayoutParams(lp);
                 container.addView(card, index);
+                if (weChatStore != null) {
+                    View wxCard = buildWeChatCard(activity, shortcutId, weChatStore);
+                    LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT);
+                    wlp.setMargins(Coui.dp(activity, 16), Coui.dp(activity, 8),
+                            Coui.dp(activity, 16), Coui.dp(activity, 4));
+                    wxCard.setLayoutParams(wlp);
+                    container.addView(wxCard, index + 1);
+                }
+                WeChatConfigSync.push(activity, weChatStore);
                 Log.i(Config.TAG, "COUI 条件卡片注入 OK, #" + shortcutId + " new=" + isNew);
             } catch (Throwable t) {
                 Log.e(Config.TAG, "注入卡片失败", t);
@@ -220,6 +248,109 @@ public final class EditPageInjector {
         });
         wrap.addView(card);
         return wrap;
+    }
+
+    // ———————————————————— 编辑页内嵌：微信语音/视频来电 ————————————————————
+
+    private static View buildWeChatCard(final Activity a, final int shortcutId,
+                                        final WeChatRingStore store) {
+        LinearLayout wrap = new LinearLayout(a);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        wrap.setTag(TAG_WECHAT_CARD);
+        wrap.addView(sectionLabel(a, "微信语音/视频来电"));
+
+        final WeChatRingConfig cur = store.get(shortcutId);
+        LinearLayout card = new LinearLayout(a);
+        card.setOrientation(LinearLayout.HORIZONTAL);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(Coui.cardBg(a));
+        bg.setCornerRadius(Coui.dp(a, 20));
+        card.setBackground(bg);
+        card.setPadding(Coui.dp(a, 16), Coui.dp(a, 14),
+                Coui.dp(a, 16), Coui.dp(a, 14));
+
+        final TextView icon = new TextView(a);
+        int isz = Coui.dp(a, 36);
+        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(isz, isz);
+        ilp.rightMargin = Coui.dp(a, 12);
+        icon.setLayoutParams(ilp);
+        icon.setGravity(Gravity.CENTER);
+        icon.setTextSize(15);
+        icon.setTypeface(Coui.medium());
+        styleWeChatIcon(a, icon, cur.enabled);
+        card.addView(icon);
+
+        LinearLayout texts = new LinearLayout(a);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        texts.setLayoutParams(new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        TextView title = new TextView(a);
+        title.setText("微信语音/视频来电");
+        title.setTextSize(16);
+        title.setTextColor(Coui.textPrimary(a));
+        title.setTypeface(Coui.medium());
+        final TextView summary = new TextView(a);
+        summary.setTextSize(13);
+        summary.setTextColor(Coui.textSecondary(a));
+        summary.setPadding(0, Coui.dp(a, 2), 0, 0);
+        summary.setText(weChatSummary(shortcutId, cur));
+        texts.addView(title);
+        texts.addView(summary);
+        card.addView(texts);
+
+        final Switch sw = makeSwitch(a);
+        sw.setChecked(cur.enabled);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        slp.leftMargin = Coui.dp(a, 8);
+        card.addView(sw, slp);
+
+        sw.setOnCheckedChangeListener((button, checked) -> saveWeChatSwitch(
+                a, shortcutId, store, checked, summary, icon));
+        card.setOnClickListener(v -> sw.toggle());
+
+        wrap.addView(card);
+        return wrap;
+    }
+
+    private static String weChatSummary(int shortcutId, WeChatRingConfig cfg) {
+        if (cfg != null && cfg.enabled) {
+            return shortcutId <= 0
+                    ? "已开启 · 保存指令后生效"
+                    : "已开启 · 微信语音/视频来电时自动切响铃";
+        }
+        return "未开启 · 点击开启微信来电响铃";
+    }
+
+    private static void styleWeChatIcon(Activity a, TextView icon, boolean on) {
+        GradientDrawable g = new GradientDrawable();
+        g.setShape(GradientDrawable.OVAL);
+        g.setColor(on ? blueBg(a) : Coui.fillThin(a));
+        icon.setBackground(g);
+        icon.setText(on ? "✓" : "微");
+        icon.setTextColor(on ? Coui.blue(a) : Coui.textSecondary(a));
+    }
+
+    private static void saveWeChatSwitch(Activity a, int shortcutId, WeChatRingStore store,
+                                         boolean checked, TextView summary, TextView icon) {
+        try {
+            WeChatRingConfig cfg = store.get(shortcutId);
+            cfg.enabled = checked;
+            store.put(shortcutId, cfg);
+            boolean ok = store.save();
+            summary.setText(weChatSummary(shortcutId, store.get(shortcutId)));
+            styleWeChatIcon(a, icon, checked);
+            WeChatConfigSync.push(a, store);
+            Toast.makeText(a, !ok ? "保存失败" : (checked
+                    ? (shortcutId <= 0 ? "已开启，保存指令后生效" : "已开启微信来电响铃")
+                    : "已关闭微信来电响铃"), Toast.LENGTH_SHORT).show();
+            Log.i(Config.TAG, "微信来电开关 #" + shortcutId
+                    + " enabled=" + checked + " ok=" + ok);
+        } catch (Throwable t) {
+            Toast.makeText(a, "保存失败：" + t, Toast.LENGTH_SHORT).show();
+        }
     }
 
     // ———————————————————— 底部弹层：执行条件 ————————————————————
