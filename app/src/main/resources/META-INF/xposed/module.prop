@@ -1,6 +1,6 @@
 # 小布指令自动指令条件拦截模块
 name=小布指令hook
-description=为小布指令的自动指令增加执行条件（前台 App / 屏幕 / 锁屏 / 时间段 / 充电状态 / 电量阈值），支持在「如果」触发条件里添加微信语音/视频来电自动响铃（小布进程 root 监听）
+description=为小布指令的自动指令增加执行条件（前台 App / 屏幕 / 锁屏 / 时间段 / 充电状态 / 电量阈值）
 minApiVersion=101
 targetApiVersion=102
 staticScope=true

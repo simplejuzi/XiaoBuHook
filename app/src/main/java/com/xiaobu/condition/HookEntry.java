@@ -41,7 +41,6 @@ public class HookEntry extends XposedModule {
 
     private volatile ConditionStore store;
     private volatile CallRingStore callRingStore;
-    private volatile WeChatRingStore weChatRingStore;
     private volatile ClassLoader appClassLoader;
     private volatile BroadcastReceiver weChatEventReceiver;
 
@@ -63,10 +62,9 @@ public class HookEntry extends XposedModule {
         appClassLoader = param.getClassLoader();
         store = new ConditionStore(currentAppContext());
         callRingStore = new CallRingStore(currentAppContext());
-        weChatRingStore = new WeChatRingStore(currentAppContext());
         CallRingController.init(currentAppContext());
         Context bootCtx = currentAppContext();
-        Diag.log(bootCtx, "BOOT", "v5.2.1 pid=" + android.os.Process.myPid()
+        Diag.log(bootCtx, "BOOT", "v5.3.0 pid=" + android.os.Process.myPid()
                 + " proc=" + processName(bootCtx)
                 + " app=" + appVersion(bootCtx)
                 + " clsLoader=" + (appClassLoader != null));
@@ -76,20 +74,8 @@ public class HookEntry extends XposedModule {
         hookLw5OneKey();
         hookTrCanRun();
         hookShortcutSave();
-        hookWeChatTrigger();
         hookDiagnostics();
         hookEditPage(appClassLoader);
-        WeChatConfigSync.push(bootCtx, weChatRingStore);
-        registerWeChatEventReceiver(bootCtx);
-
-        // 宿主监听必须延后：onPackageReady 阶段 Application/DB 还没初始化完，
-        // 直接触碰 wx5 / lw5 会让小布在启动时崩溃。这里只登记，10s 后再起线程。
-        try {
-            HostWeChatMonitor.start(bootCtx, appClassLoader, weChatRingStore);
-        } catch (Throwable t) {
-            Log.e(Config.TAG, "启动微信监听失败（已忽略）", t);
-        }
-
         // 把各入口类/方法是否存在也记一笔（真机排查用）
         Diag.log(bootCtx, "BOOT", "classes: e16=" + (findClass("defpackage.e16") != null)
                 + " lw5=" + (findClass("defpackage.lw5") != null)
@@ -358,22 +344,6 @@ public class HookEntry extends XposedModule {
                     if (newId > 0 && oldId <= 0) {
                         migratePending(newId);
                     }
-                    int id = newId > 0 ? newId : oldId;
-                    if (id > 0) {
-                        ensureWeChatRingStore();
-                        Object shortcut = chain.getArgs().get(0);
-                        boolean has = WeChatTriggerHelper.hasWeChatTrigger(shortcut);
-                        if (has) {
-                            WeChatRingConfig cfg = new WeChatRingConfig();
-                            cfg.enabled = true;
-                            weChatRingStore.put(id, cfg);
-                        } else {
-                            weChatRingStore.remove(id);
-                        }
-                        weChatRingStore.save();
-                                        Diag.log(currentAppContext(), "WXTRIG",
-                                "保存指令 #" + id + " 微信触发=" + has);
-                    }
                 } catch (Throwable t) {
                     Log.e(Config.TAG, "新建指令条件绑定失败", t);
                 }
@@ -425,256 +395,6 @@ public class HookEntry extends XposedModule {
             }
         } catch (Throwable t) {
             Log.e(Config.TAG, "迁移来电响铃配置失败", t);
-        }
-        if (weChatRingStore == null) {
-            synchronized (this) {
-                if (weChatRingStore == null) {
-                    weChatRingStore = new WeChatRingStore(ctx);
-                }
-            }
-        }
-        try {
-            if (weChatRingStore.has(0)) {
-                WeChatRingConfig cfg = weChatRingStore.get(0);
-                weChatRingStore.put(newId, cfg);
-                weChatRingStore.remove(0);
-                boolean ok = weChatRingStore.save();
-                Log.i(Config.TAG, "新建指令 #" + newId + " 绑定微信来电响铃 ok=" + ok);
-                Diag.log(ctx, "MIGRATE", "微信来电响铃 #0 -> #" + newId + " ok=" + ok);
-            }
-        } catch (Throwable t) {
-            Log.e(Config.TAG, "迁移微信来电响铃配置失败", t);
-        }
-    }
-
-    // ———————————————————— 微信触发条件（「如果」列表） ————————————————————
-
-    /**
-     * 在小布的触发条件选择器里注入自定义 TriggerSpec（微信语音/视频来电）。
-     * 该 TriggerSpec 只用于 UI 与保存；执行由模块 App 的微信通知监听器广播驱动。
-     * 同时过滤 Metis 规则生成，避免未知 specId 进入原生规则引擎。
-     */
-    private void hookWeChatTrigger() {
-        try {
-            Class<?> lt6 = findClass("defpackage.lt6");
-            if (lt6 != null) {
-                Method L = findMethodExact(lt6, "L", new Class<?>[]{});
-                if (L != null) {
-                    hook(L).intercept(chain -> {
-                        Object res = chain.proceed();
-                        try {
-                            if (res instanceof List) {
-                                List<Object> out = new ArrayList<>((List<?>) res);
-                                Object spec = WeChatTriggerHelper.getCustomSpec(
-                                        appClassLoader, chain.getThisObject());
-                                if (spec != null && !WeChatTriggerHelper.containsSpecId(
-                                        out, WeChatTriggerHelper.WECHAT_TRIGGER_ID)) {
-                                    int idx = WeChatTriggerHelper.indexOfSpecId(
-                                            out, WeChatTriggerHelper.CALL_SPEC_ID);
-                                    if (idx >= 0) out.add(idx + 1, spec);
-                                    else out.add(spec);
-                                }
-                                return out;
-                            }
-                        } catch (Throwable t) {
-                            Diag.log(currentAppContext(), "WXTRIG", "lt6.L 注入异常: " + t);
-                        }
-                        return res;
-                    });
-                    Diag.log(currentAppContext(), "HOOK", "lt6.L(trigger picker) OK");
-                }
-                Method p = findMethodExact(lt6, "p", new Class<?>[]{int.class});
-                if (p != null) {
-                    hook(p).intercept(chain -> {
-                        try {
-                            int id = ((Number) chain.getArgs().get(0)).intValue();
-                            if (id == WeChatTriggerHelper.WECHAT_TRIGGER_ID) {
-                                Object spec = WeChatTriggerHelper.getCustomSpec(
-                                        appClassLoader, chain.getThisObject());
-                                if (spec != null) return spec;
-                            }
-                        } catch (Throwable t) {
-                            Diag.log(currentAppContext(), "WXTRIG", "lt6.p 注入异常: " + t);
-                        }
-                        return chain.proceed();
-                    });
-                    Diag.log(currentAppContext(), "HOOK", "lt6.p(trigger spec) OK");
-                }
-            }
-
-            Class<?> triggerCls = findClass(
-                    "com.coloros.shortcuts.framework.db.entity.ShortcutTrigger");
-            if (triggerCls != null) {
-                Method paramValid = findMethodExact(triggerCls, "getParamIsValid",
-                        new Class<?>[]{});
-                if (paramValid != null) {
-                    hook(paramValid).intercept(chain -> {
-                        try {
-                            if (WeChatTriggerHelper.isWeChatTriggerEntity(
-                                    chain.getThisObject())) {
-                                return Boolean.TRUE;
-                            }
-                        } catch (Throwable ignored) {
-                        }
-                        return chain.proceed();
-                    });
-                    Diag.log(currentAppContext(), "HOOK",
-                            "ShortcutTrigger.getParamIsValid OK");
-                }
-                Method desc = findMethodExact(triggerCls, "getComponentDesc",
-                        new Class<?>[]{});
-                if (desc != null) {
-                    hook(desc).intercept(chain -> {
-                        try {
-                            if (WeChatTriggerHelper.isWeChatTriggerEntity(
-                                    chain.getThisObject())) {
-                                return "微信语音/视频来电时执行";
-                            }
-                        } catch (Throwable ignored) {
-                        }
-                        return chain.proceed();
-                    });
-                    Diag.log(currentAppContext(), "HOOK",
-                            "ShortcutTrigger.getComponentDesc OK");
-                }
-            }
-
-            Class<?> bp1Cls = findClass("defpackage.bp1");
-            if (bp1Cls != null && triggerCls != null) {
-                Method setTrigger = findMethodExact(bp1Cls, "setShortcutTrigger",
-                        new Class<?>[]{triggerCls});
-                if (setTrigger != null) {
-                    hook(setTrigger).intercept(chain -> {
-                        try {
-                            WeChatTriggerHelper.ensureTriggerConfig(
-                                    appClassLoader, chain.getArgs().get(0));
-                        } catch (Throwable ignored) {
-                        }
-                        return chain.proceed();
-                    });
-                    Diag.log(currentAppContext(), "HOOK", "bp1.setShortcutTrigger OK");
-                }
-            }
-
-            Class<?> shortcutCheck = findClass(
-                    "com.coloros.shortcuts.framework.db.entity.Shortcut");
-            if (shortcutCheck != null) {
-                Method checkFinished = findMethodExact(shortcutCheck,
-                        "checkAutoShortcutConfigureFinished", new Class<?>[]{});
-                if (checkFinished != null) {
-                    hook(checkFinished).intercept(chain -> {
-                        try {
-                            WeChatTriggerHelper.ensureTriggerConfigs(
-                                    appClassLoader, chain.getThisObject());
-                        } catch (Throwable ignored) {
-                        }
-                        return chain.proceed();
-                    });
-                    Diag.log(currentAppContext(), "HOOK",
-                            "Shortcut.checkAutoShortcutConfigureFinished OK");
-                }
-            }
-
-            Class<?> vs6 = findClass("defpackage.vs6");
-            Class<?> shortcutCls = findClass(
-                    "com.coloros.shortcuts.framework.db.entity.Shortcut");
-            if (vs6 != null && shortcutCls != null) {
-                Method a = findMethodExact(vs6, "a", new Class<?>[]{shortcutCls});
-                if (a != null) {
-                    hook(a).intercept(chain -> {
-                        Object shortcut = chain.getArgs().get(0);
-                        try {
-                            List<?> orig = WeChatTriggerHelper.getTriggers(shortcut);
-                            if (orig != null) {
-                                List<Object> filtered = new ArrayList<>();
-                                for (Object t : orig) {
-                                    if (!WeChatTriggerHelper.isWeChatTriggerEntity(t)) filtered.add(t);
-                                }
-                                if (filtered.size() != orig.size()
-                                        && WeChatTriggerHelper.setTriggers(shortcut, filtered)) {
-                                    try {
-                                        return chain.proceed();
-                                    } finally {
-                                        WeChatTriggerHelper.setTriggers(shortcut, orig);
-                                    }
-                                }
-                            }
-                        } catch (Throwable t) {
-                            Diag.log(currentAppContext(), "WXTRIG", "vs6.a 过滤异常: " + t);
-                        }
-                        return chain.proceed();
-                    });
-                    Diag.log(currentAppContext(), "HOOK", "vs6.a(wechat rule filter) OK");
-                }
-            }
-        } catch (Throwable t) {
-            Diag.log(currentAppContext(), "HOOK", "WXTRIG hook FAIL " + t);
-        }
-    }
-
-    private void scheduleWeChatTriggerReconcile(Context ctx) {
-        try {
-            final Context app = ctx.getApplicationContext() != null
-                    ? ctx.getApplicationContext() : ctx;
-            new Thread(() -> {
-                try {
-                    Thread.sleep(6000);
-                } catch (InterruptedException ignored) {
-                }
-                try {
-                    WeChatTriggerHelper.reconcile(app, appClassLoader, weChatRingStore);
-                } catch (Throwable t) {
-                    Diag.log(app, "WXTRIG", "reconcile 定时任务异常: " + t);
-                }
-            }, "xb-wx-reconcile").start();
-        } catch (Throwable ignored) {
-        }
-    }
-
-    /** 接收模块 App（通知监听通道）转发来的微信来电事件，执行带自定义触发条件的自动指令。 */
-    private void registerWeChatEventReceiver(Context ctx) {
-        if (ctx == null || weChatEventReceiver != null) return;
-        try {
-            final Context app = ctx.getApplicationContext() != null
-                    ? ctx.getApplicationContext() : ctx;
-            BroadcastReceiver r = new BroadcastReceiver() {
-                @Override
-                public void onReceive(Context context, Intent intent) {
-                    try {
-                        if (intent == null
-                                || !WeChatTriggerBridge.ACTION.equals(intent.getAction())) return;
-                        if (!WeChatTriggerBridge.TOKEN.equals(
-                                intent.getStringExtra(WeChatTriggerBridge.EXTRA_TOKEN))) return;
-                        long ev = intent.getLongExtra(WeChatTriggerBridge.EXTRA_EVENT_ID, 0);
-                        if (ev <= 0) return;
-                        final Context c = context != null
-                                ? context.getApplicationContext() : app;
-                        java.io.File dir = c.getFilesDir();
-                        java.io.File marker = new java.io.File(dir, "xb_wechat_evt_" + ev);
-                        if (marker.exists()) return;
-                        try {
-                            if (!marker.createNewFile()) return;
-                        } catch (Throwable t) {
-                            return;
-                        }
-                        Diag.log(c, "WXTRIG", "收到微信来电事件 " + ev);
-                        new Thread(() -> WeChatTriggerHelper.dispatch(c, appClassLoader),
-                                "xb-wx-trigger").start();
-                    } catch (Throwable t) {
-                        Diag.log(app, "WXTRIG", "接收器异常: " + t);
-                    }
-                }
-            };
-            weChatEventReceiver = r;
-            IntentFilter f = new IntentFilter(WeChatTriggerBridge.ACTION);
-            if (Build.VERSION.SDK_INT >= 33) {
-                app.registerReceiver(r, f, Context.RECEIVER_EXPORTED);
-            } else {
-                app.registerReceiver(r, f);
-            }
-            Diag.log(app, "HOOK", "WXTRIG receiver OK");
-        } catch (Throwable t) {
-            Diag.log(ctx, "HOOK", "WXTRIG receiver FAIL " + t);
         }
     }
 
@@ -966,16 +686,6 @@ public class HookEntry extends XposedModule {
                     hook(rowClick).intercept(chain -> {
                         try {
                             Object wx0 = chain.getArgs().get(0);
-                            if (WeChatTriggerHelper.isWeChatTriggerWx0(wx0)) {
-                                Object thisObj = chain.getThisObject();
-                                if (thisObj instanceof Activity) {
-                                    Activity act = (Activity) thisObj;
-                                    act.runOnUiThread(() -> android.widget.Toast.makeText(
-                                            act, "微信语音/视频来电：触发后执行本条自动指令",
-                                            android.widget.Toast.LENGTH_SHORT).show());
-                                    return null;
-                                }
-                            }
                             if (CallTriggerHelper.isCallTrigger(wx0)) {
                                 Object thisObj = chain.getThisObject();
                                 if (thisObj instanceof Activity) {
@@ -1041,18 +751,6 @@ public class HookEntry extends XposedModule {
             }
         } else {
             callRingStore.reload();
-        }
-    }
-
-    private void ensureWeChatRingStore() {
-        if (weChatRingStore == null) {
-            synchronized (this) {
-                if (weChatRingStore == null) {
-                    weChatRingStore = new WeChatRingStore(currentAppContext());
-                }
-            }
-        } else {
-            weChatRingStore.reload();
         }
     }
 

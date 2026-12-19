@@ -62,7 +62,6 @@ public class SettingsActivity extends Activity {
     private final Handler main = new Handler(Looper.getMainLooper());
     private TextView tvVersion, tvRoot, tvPid, tvModule, tvCount, tvCallRing;
     private TextView tvDiag;
-    private TextView tvWxNotify, tvWxState;
     private LinearLayout condList;
     private String cachedCondJson;
 
@@ -79,9 +78,6 @@ public class SettingsActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        boolean wxNotify = WeChatCallMonitor.hasNotificationAccess(this);
-        WeChatCallMonitor.log(this, "管理页打开 通知使用权=" + wxNotify
-                + " 监听已连接=" + WeChatCallMonitor.isListenerConnected());
         ScrollView sv = new ScrollView(this);
         sv.setBackgroundColor(C_BG);
         sv.setFillViewport(true);
@@ -159,52 +155,6 @@ public class SettingsActivity extends Activity {
         restartWrap.addView(btnRestart, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         root.addView(restartWrap);
-
-        // —— 微信语音/视频来电：监听在小布进程，这里只显示日志 ——
-        root.addView(sectionTitle("微信语音/视频来电"));
-        LinearLayout wechatCard = card();
-        TextView wechatHint = new TextView(this);
-        wechatHint.setText("触发条件在小布自动指令的「如果」里添加「微信语音/视频来电」。本应用用「通知使用权」监听微信通知并负责响铃（不需要 root）；小布有 root 时宿主通道也会兜底，并执行这条自动指令的「就」任务。日志都写在本应用里。");
-        wechatHint.setTextSize(12);
-        wechatHint.setTextColor(C_SUB);
-        wechatHint.setLineSpacing(dp(2), 1f);
-        wechatHint.setPadding(0, dp(4), 0, dp(8));
-        wechatCard.addView(wechatHint);
-        wechatCard.addView(line());
-        tvWxNotify = addInfoRow(wechatCard, "通知使用权",
-                WeChatCallMonitor.hasNotificationAccess(this) ? "已开启" : "未开启（必需）");
-        wechatCard.addView(line());
-        LinearLayout rowWxNotifySet = clickableRow("打开通知使用权",
-                "系统设置 → 通知使用权 → 小布指令hook", C_BLUE);
-        rowWxNotifySet.setOnClickListener(v -> openNotificationAccessSettings());
-        wechatCard.addView(rowWxNotifySet);
-        wechatCard.addView(line());
-        tvWxState = addInfoRow(wechatCard, "监听连接",
-                WeChatCallMonitor.isListenerConnected() ? "已连接" : "未连接（点下面按钮重绑）");
-        wechatCard.addView(line());
-        LinearLayout rowWxRebind = clickableRow("重新绑定监听",
-                "断开或被清理后点这里，无需重启手机", C_BLUE);
-        rowWxRebind.setOnClickListener(v -> {
-            try {
-                android.service.notification.NotificationListenerService.requestRebind(
-                        new android.content.ComponentName(this, WeChatCallService.class));
-                Toast.makeText(this, "已请求重新绑定，几秒后刷新看状态", Toast.LENGTH_SHORT).show();
-            } catch (Throwable t) {
-                Toast.makeText(this, "重绑失败：" + t, Toast.LENGTH_LONG).show();
-            }
-        });
-        wechatCard.addView(rowWxRebind);
-        wechatCard.addView(line());
-        LinearLayout rowWxLog = clickableRow("查看微信监听日志",
-                "日志由小布进程转发到本应用", C_TEXT);
-        rowWxLog.setOnClickListener(v -> showWeChatLog());
-        wechatCard.addView(rowWxLog);
-        wechatCard.addView(line());
-        LinearLayout rowWxCopy = clickableRow("复制日志（微信 + 小布运行）",
-                "复制完整日志，直接粘贴发给开发者", C_BLUE);
-        rowWxCopy.setOnClickListener(v -> copyAllLogs());
-        wechatCard.addView(rowWxCopy);
-        root.addView(wechatCard);
 
         // —— 版本更新 ——
         root.addView(sectionTitle("版本更新"));
@@ -396,164 +346,9 @@ public class SettingsActivity extends Activity {
     }
 
     @Override
-    protected void onResume() {
-        super.onResume();
-        if (tvWxNotify != null) {
-            boolean n = WeChatCallMonitor.hasNotificationAccess(this);
-            tvWxNotify.setText(n ? "已开启" : "未开启（必需）");
-            tvWxNotify.setTextColor(n ? C_GREEN : C_ORANGE);
-        }
-        if (tvWxState != null) {
-            boolean c = WeChatCallMonitor.isListenerConnected();
-            tvWxState.setText(c ? "已连接" : "未连接（点下面按钮重绑）");
-            tvWxState.setTextColor(c ? C_GREEN : C_ORANGE);
-        }
-    }
-
-    @Override
     protected void onDestroy() {
         if (downloading && downloadCancel != null) downloadCancel.set(true);
         super.onDestroy();
-    }
-
-    private void openNotificationAccessSettings() {
-        if (Build.VERSION.SDK_INT >= 30) {
-            try {
-                Intent i = new Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS);
-                i.putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME,
-                        new android.content.ComponentName(this, WeChatCallService.class)
-                                .flattenToString());
-                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                startActivity(i);
-                return;
-            } catch (Throwable ignored) {
-            }
-        }
-        openWeChatSetting(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS,
-                "无法打开通知使用权设置");
-    }
-
-    private void openWeChatSetting(String action, String errorMsg) {
-        try {
-            Intent i = new Intent(action);
-            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            startActivity(i);
-        } catch (Throwable t) {
-            Toast.makeText(this, errorMsg + "：" + t.getMessage(), Toast.LENGTH_LONG).show();
-        }
-    }
-
-    private void showWeChatLog() {
-        final String shown;
-        String log = Diag.readTail(this, "xb_wechat_diag.txt", 6000);
-        if (log == null || log.trim().isEmpty()) {
-            shown = "暂无日志。先确认小布已授予 root、自动指令带「微信语音/视频来电」并保存，然后打一次微信语音/视频电话。";
-        } else {
-            shown = log;
-        }
-        new AlertDialog.Builder(this)
-                .setTitle("微信监听日志")
-                .setMessage(shown)
-                .setPositiveButton("关闭", null)
-                .setNegativeButton("复制日志", (d, w) -> {
-                    copyText(shown);
-                    Toast.makeText(this, "日志已复制，直接粘贴发给开发者", Toast.LENGTH_LONG).show();
-                })
-                .setNeutralButton("清空", (d, w) -> {
-                    Diag.clear(this, "xb_wechat_diag.txt");
-                    Toast.makeText(this, "已清空微信监听日志", Toast.LENGTH_SHORT).show();
-                })
-                .show();
-    }
-
-    /** 复制模块 App 收到的微信监听日志 + 小布运行日志。 */
-    private void copyAllLogs() {
-        new Thread(() -> {
-            String wechat = Diag.readTail(this, "xb_wechat_diag.txt", 16000);
-            String moduleDiag = Diag.readTail(this, 8000);
-            String xiaobu = null;
-            String xiaobuError = null;
-            try {
-                Shell.Read r = Shell.read(Shell.DIAG_FILE);
-                if (r.ok) xiaobu = r.content;
-                else xiaobuError = r.error == null
-                        ? "（小布日志不存在：模块没被加载进小布。请在 LSPosed 里确认模块已启用、作用域勾选「小布指令」，再点本页「重启小布指令」）"
-                        : r.error;
-            } catch (Throwable t) {
-                xiaobuError = "读取失败：" + t;
-            }
-            String time;
-            try {
-                time = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss",
-                        java.util.Locale.getDefault()).format(new java.util.Date());
-            } catch (Throwable t) {
-                time = "";
-            }
-            StringBuilder env = new StringBuilder();
-            try {
-                boolean root = Shell.hasRoot();
-                env.append("root: ").append(root ? "可用" : "不可用").append('\n');
-                Shell.Result pid = Shell.exec("su", "-c", "pidof com.coloros.shortcuts");
-                env.append("小布进程: ")
-                        .append(pid.ok ? (pid.out == null || pid.out.trim().isEmpty()
-                                ? "未运行" : pid.out.trim()) : "查询失败")
-                        .append('\n');
-                for (String dir : new String[]{
-                        "/data/user/0/com.coloros.shortcuts/files",
-                        "/data/user_de/0/com.coloros.shortcuts/files"}) {
-                    Shell.Result ls = Shell.exec("su", "-c",
-                            "ls -l '" + dir + "' 2>&1 | head -20");
-                    env.append(dir).append(":\n")
-                            .append(ls.out == null ? "" : ls.out.trim()).append('\n');
-                }
-                Shell.Result pkg = Shell.exec("su", "-c",
-                        "dumpsys package com.coloros.shortcuts 2>/dev/null"
-                                + " | grep -E 'dataDir|userId=|codePath' | head -5");
-                env.append("包信息: ").append('\n')
-                        .append(pkg.out == null ? "" : pkg.out.trim()).append('\n');
-                String pidStr = pid.ok && pid.out != null ? pid.out.trim() : "";
-                String firstPid = pidStr.isEmpty() ? ""
-                        : pidStr.split("\\s+")[0];
-                if (!firstPid.isEmpty()) {
-                    Shell.Result maps = Shell.exec("su", "-c",
-                            "grep -c com.xiaobu /proc/" + firstPid + "/maps 2>/dev/null");
-                    env.append("模块是否注入小布(maps): ")
-                            .append(maps.out == null ? "" : maps.out.trim()).append('\n');
-                }
-                env.append("找到的 xb_diag.txt: ")
-                        .append(Shell.findAny("xb_diag.txt").replace('\n', ' ')).append('\n');
-                env.append("找到的 xb_conditions.json: ")
-                        .append(Shell.findAny("xb_conditions.json").replace('\n', ' ')).append('\n');
-                Shell.Result logs = Shell.exec("su", "-c",
-                        "logcat -d -s XiaoBuCondition XiaoBuWX 2>/dev/null | tail -25");
-                env.append("模块 logcat 尾部:\n")
-                        .append(logs.out == null ? "" : logs.out.trim()).append('\n');
-                Shell.Result lsPkg = Shell.exec("su", "-c",
-                        "ls -la /data/data/com.coloros.shortcuts 2>&1 | head -15");
-                env.append("/data/data/com.coloros.shortcuts:\n")
-                        .append(lsPkg.out == null ? "" : lsPkg.out.trim()).append('\n');
-            } catch (Throwable t) {
-                env.append("自检失败: ").append(t).append('\n');
-            }
-            StringBuilder sb = new StringBuilder();
-            sb.append("小布指令hook 日志\n");
-            sb.append("版本: ").append(UpdateManager.currentVersion(this)).append('\n');
-            sb.append("时间: ").append(time).append('\n');
-            sb.append("\n=== 自检 ===\n");
-            sb.append(env).append('\n');
-            sb.append("\n=== 微信监听日志（由小布转发到模块 App） ===\n");
-            sb.append(wechat == null || wechat.trim().isEmpty() ? "（空）" : wechat).append('\n');
-            sb.append("\n=== 模块 App 运行日志 ===\n");
-            sb.append(moduleDiag == null || moduleDiag.trim().isEmpty() ? "（空）" : moduleDiag).append('\n');
-            sb.append("\n=== 小布运行日志 ===\n");
-            if (xiaobu != null && !xiaobu.trim().isEmpty()) sb.append(xiaobu).append('\n');
-            else sb.append(xiaobuError == null ? "（空）" : xiaobuError).append('\n');
-            final String text = sb.toString();
-            runOnUiThread(() -> {
-                copyText(text);
-                Toast.makeText(this, "完整日志已复制，直接粘贴发给开发者", Toast.LENGTH_LONG).show();
-            });
-        }, "xb-copy-logs").start();
     }
 
     // ———————————————————— 使用说明与链接 ————————————————————
@@ -565,7 +360,6 @@ public class SettingsActivity extends Activity {
                 + "3. 打开小布指令 → 编辑任意一条已有的自动指令 → 在「如果 / 就」下方找到「执行条件」，按需开启并选择 App、屏幕、锁屏、时间段、充电状态或电量阈值。\n\n"
                 + "• 每条指令的条件独立保存，互不影响；支持「复制 / 粘贴」套用到其它指令。\n"
                 + "• 来电自动响铃：在指令的「如果」里点「来电」触发项（标题下有点击提示），可切到来电 / 未接来电；点「选择联系人」可多选联系人并显示勾选状态，不选 = 全部来电。音量用「就」里自带的铃声音量任务，来电时模块会自动切到响铃并关免打扰，挂断后恢复。\n"
-                + "• 微信语音/视频来电响铃：打开「小布指令 → 编辑自动指令」，在「如果」的触发条件列表里添加「微信语音/视频来电」。监听和响铃全部在小布进程里完成（需要给小布 root 权限）：小布用 root 读取通知，识别「视频通话 / 语音通话」，命中后切响铃、提音量并执行这条自动指令；通话结束恢复响铃模式/免打扰，但音量不恢复。监听日志由小布转发到本应用，在本页「微信语音/视频来电」里查看和复制。\n"
                 + "• 新建指令（含未保存的新建页）同样有「执行条件」卡片，点保存后自动绑定到新指令。\n"
                 + "• 本页读取状态、导入导出条件需要 root；在编辑页内设置条件不需要 root。\n"
                 + "• 小布指令升级后若提示「未适配此版本」，请等待模块更新。\n\n"
