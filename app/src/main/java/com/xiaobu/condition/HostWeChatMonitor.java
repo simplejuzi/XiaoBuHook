@@ -4,6 +4,11 @@ import android.content.Context;
 import android.media.AudioManager;
 import android.os.SystemClock;
 
+import java.io.File;
+import java.io.RandomAccessFile;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
+import java.nio.channels.OverlappingFileLockException;
 import java.util.Locale;
 import java.util.Map;
 
@@ -24,6 +29,7 @@ final class HostWeChatMonitor {
 
     static final String LOG_FILE = "xb_wechat_diag.txt";
     static final String TAG = "WXHOST";
+    private static final String LOCK_FILE = "xb_wechat_monitor.lock";
 
     private static final long POLL_MS = 2000;
     private static final long RESTORE_DELAY_MS = 1500;
@@ -52,8 +58,60 @@ final class HostWeChatMonitor {
         }
         final Context app = ctx.getApplicationContext() != null
                 ? ctx.getApplicationContext() : ctx;
-        new Thread(() -> loop(app, cl, store), "xb-host-wx").start();
-        log(app, "宿主微信监听线程启动（root dumpsys，仅小布进程）");
+        new Thread(() -> monitorWithLock(app, cl, store), "xb-host-wx").start();
+    }
+
+    /**
+     * 小布可能有多个进程。每个进程都起一个等待线程，但只有能拿到文件锁、并且
+     * 能调用 lw5 的那个进程真正轮询；进程死掉后锁释放，其它进程可以接手。
+     */
+    private static void monitorWithLock(Context ctx, ClassLoader cl, WeChatRingStore store) {
+        while (true) {
+            FileChannel channel = null;
+            FileLock lock = null;
+            try {
+                if (!WeChatTriggerHelper.canDispatch(cl)) {
+                    Thread.sleep(5000);
+                    continue;
+                }
+                File lockFile = new File(ctx.getFilesDir(), LOCK_FILE);
+                channel = new RandomAccessFile(lockFile, "rw").getChannel();
+                try {
+                    lock = channel.tryLock();
+                } catch (OverlappingFileLockException e) {
+                    lock = null;
+                }
+                if (lock == null) {
+                    Thread.sleep(5000);
+                    continue;
+                }
+                log(ctx, "宿主微信监听线程启动（进程=" + processName() + "，root dumpsys）");
+                loop(ctx, cl, store);
+            } catch (Throwable t) {
+                log(ctx, "监听锁/启动异常：" + t);
+            } finally {
+                try {
+                    if (lock != null) lock.release();
+                } catch (Throwable ignored) {
+                }
+                try {
+                    if (channel != null) channel.close();
+                } catch (Throwable ignored) {
+                }
+            }
+            try {
+                Thread.sleep(5000);
+            } catch (InterruptedException ignored) {
+            }
+        }
+    }
+
+    private static String processName() {
+        try {
+            return android.app.Application.getProcessName();
+        } catch (Throwable t) {
+            return "?";
+        }
     }
 
     static boolean isActive() {
@@ -336,8 +394,13 @@ final class HostWeChatMonitor {
     }
 
     private static void log(Context ctx, String msg) {
+        // 监听和响铃在小布进程，日志只转发到模块 App（不在小布生成微信日志文件）
         try {
-            Diag.log(ctx, LOG_FILE, TAG, msg);
+            HostWeChatLog.send(ctx, msg);
+        } catch (Throwable ignored) {
+        }
+        try {
+            android.util.Log.i("XiaoBuWX", msg);
         } catch (Throwable ignored) {
         }
     }

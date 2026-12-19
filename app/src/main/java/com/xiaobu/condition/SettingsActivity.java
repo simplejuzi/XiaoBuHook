@@ -156,6 +156,28 @@ public class SettingsActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         root.addView(restartWrap);
 
+        // —— 微信语音/视频来电：监听在小布进程，这里只显示日志 ——
+        root.addView(sectionTitle("微信语音/视频来电"));
+        LinearLayout wechatCard = card();
+        TextView wechatHint = new TextView(this);
+        wechatHint.setText("触发条件在小布自动指令的「如果」里添加「微信语音/视频来电」。监听、响铃、执行都在小布进程里完成（需要给小布 root）；本应用只接收小布发来的监听日志。");
+        wechatHint.setTextSize(12);
+        wechatHint.setTextColor(C_SUB);
+        wechatHint.setLineSpacing(dp(2), 1f);
+        wechatHint.setPadding(0, dp(4), 0, dp(8));
+        wechatCard.addView(wechatHint);
+        wechatCard.addView(line());
+        LinearLayout rowWxLog = clickableRow("查看微信监听日志",
+                "日志由小布进程转发到本应用", C_TEXT);
+        rowWxLog.setOnClickListener(v -> showWeChatLog());
+        wechatCard.addView(rowWxLog);
+        wechatCard.addView(line());
+        LinearLayout rowWxCopy = clickableRow("复制日志（微信 + 小布运行）",
+                "复制完整日志，直接粘贴发给开发者", C_BLUE);
+        rowWxCopy.setOnClickListener(v -> copyAllLogs());
+        wechatCard.addView(rowWxCopy);
+        root.addView(wechatCard);
+
         // —— 版本更新 ——
         root.addView(sectionTitle("版本更新"));
         LinearLayout updateCard = card();
@@ -351,6 +373,71 @@ public class SettingsActivity extends Activity {
         super.onDestroy();
     }
 
+    private void showWeChatLog() {
+        final String shown;
+        String log = Diag.readTail(this, "xb_wechat_diag.txt", 6000);
+        if (log == null || log.trim().isEmpty()) {
+            shown = "暂无日志。先确认小布已授予 root、自动指令带「微信语音/视频来电」并保存，然后打一次微信语音/视频电话。";
+        } else {
+            shown = log;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("微信监听日志")
+                .setMessage(shown)
+                .setPositiveButton("关闭", null)
+                .setNegativeButton("复制日志", (d, w) -> {
+                    copyText(shown);
+                    Toast.makeText(this, "日志已复制，直接粘贴发给开发者", Toast.LENGTH_LONG).show();
+                })
+                .setNeutralButton("清空", (d, w) -> {
+                    Diag.clear(this, "xb_wechat_diag.txt");
+                    Toast.makeText(this, "已清空微信监听日志", Toast.LENGTH_SHORT).show();
+                })
+                .show();
+    }
+
+    /** 复制模块 App 收到的微信监听日志 + 小布运行日志。 */
+    private void copyAllLogs() {
+        new Thread(() -> {
+            String wechat = Diag.readTail(this, "xb_wechat_diag.txt", 16000);
+            String moduleDiag = Diag.readTail(this, 8000);
+            String xiaobu = null;
+            String xiaobuError = null;
+            try {
+                Shell.Read r = Shell.read(Shell.DIAG_FILE);
+                if (r.ok) xiaobu = r.content;
+                else xiaobuError = r.error == null
+                        ? "（小布日志不存在：检查 LSPosed 作用域并重启小布）"
+                        : r.error;
+            } catch (Throwable t) {
+                xiaobuError = "读取失败：" + t;
+            }
+            String time;
+            try {
+                time = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss",
+                        java.util.Locale.getDefault()).format(new java.util.Date());
+            } catch (Throwable t) {
+                time = "";
+            }
+            StringBuilder sb = new StringBuilder();
+            sb.append("小布指令hook 日志\n");
+            sb.append("版本: ").append(UpdateManager.currentVersion(this)).append('\n');
+            sb.append("时间: ").append(time).append('\n');
+            sb.append("\n=== 微信监听日志（由小布转发到模块 App） ===\n");
+            sb.append(wechat == null || wechat.trim().isEmpty() ? "（空）" : wechat).append('\n');
+            sb.append("\n=== 模块 App 运行日志 ===\n");
+            sb.append(moduleDiag == null || moduleDiag.trim().isEmpty() ? "（空）" : moduleDiag).append('\n');
+            sb.append("\n=== 小布运行日志 ===\n");
+            if (xiaobu != null && !xiaobu.trim().isEmpty()) sb.append(xiaobu).append('\n');
+            else sb.append(xiaobuError == null ? "（空）" : xiaobuError).append('\n');
+            final String text = sb.toString();
+            runOnUiThread(() -> {
+                copyText(text);
+                Toast.makeText(this, "完整日志已复制，直接粘贴发给开发者", Toast.LENGTH_LONG).show();
+            });
+        }, "xb-copy-logs").start();
+    }
+
     // ———————————————————— 使用说明与链接 ————————————————————
 
     private void showGuide(boolean firstRun) {
@@ -360,7 +447,7 @@ public class SettingsActivity extends Activity {
                 + "3. 打开小布指令 → 编辑任意一条已有的自动指令 → 在「如果 / 就」下方找到「执行条件」，按需开启并选择 App、屏幕、锁屏、时间段、充电状态或电量阈值。\n\n"
                 + "• 每条指令的条件独立保存，互不影响；支持「复制 / 粘贴」套用到其它指令。\n"
                 + "• 来电自动响铃：在指令的「如果」里点「来电」触发项（标题下有点击提示），可切到来电 / 未接来电；点「选择联系人」可多选联系人并显示勾选状态，不选 = 全部来电。音量用「就」里自带的铃声音量任务，来电时模块会自动切到响铃并关免打扰，挂断后恢复。\n"
-                + "• 微信语音/视频来电响铃：打开「小布指令 → 编辑自动指令」，在「如果」的触发条件列表里添加「微信语音/视频来电」。监听和响铃全部在小布进程里完成（需要给小布 root 权限）：小布用 root 读取通知，识别「视频通话 / 语音通话」，命中后切响铃、提音量并执行这条自动指令；通话结束恢复响铃模式/免打扰，但音量不恢复。日志在编辑页「调试信息」里查看和复制。\n"
+                + "• 微信语音/视频来电响铃：打开「小布指令 → 编辑自动指令」，在「如果」的触发条件列表里添加「微信语音/视频来电」。监听和响铃全部在小布进程里完成（需要给小布 root 权限）：小布用 root 读取通知，识别「视频通话 / 语音通话」，命中后切响铃、提音量并执行这条自动指令；通话结束恢复响铃模式/免打扰，但音量不恢复。监听日志由小布转发到本应用，在本页「微信语音/视频来电」里查看和复制。\n"
                 + "• 新建指令（含未保存的新建页）同样有「执行条件」卡片，点保存后自动绑定到新指令。\n"
                 + "• 本页读取状态、导入导出条件需要 root；在编辑页内设置条件不需要 root。\n"
                 + "• 小布指令升级后若提示「未适配此版本」，请等待模块更新。\n\n"

@@ -205,7 +205,7 @@
 
 **架构**：小布指令 manifest 里没有 `NotificationListenerService`，LSPosed 也不能给宿主增加 manifest 组件，所以模块 App 不再声明/运行通知监听服务。模块 App 现在只负责 Hook 注入、条件 UI、管理页和更新；微信来电的监听、响铃、执行全部在小布进程里完成。
 
-- 小布主进程 `HookEntry.onPackageReady` 启动 `HostWeChatMonitor`（只在 `processName == com.coloros.shortcuts` 时启动）。
+- `HookEntry.onPackageReady` 在每个宿主进程都启动 `HostWeChatMonitor` 的等待线程；线程先检查 `WeChatTriggerHelper.canDispatch(cl)`，再竞争小布文件的 `xb_wechat_monitor.lock`，只有拿到锁的进程真正轮询；进程死掉锁释放，其它进程接手（v5.1.1，修复多进程/编辑页进程下监听没启动）。
 - `HostWeChatMonitor` 只有 `WeChatRingStore` 里存在 `id>0 && enabled` 的触发时才每 2s 轮询一次；没有触发条件就每 3s 检查 store，不跑 root 命令。
 - 轮询命令（root）：`dumpsys notification --noredact | awk ...`，只输出 `com.tencent.mm` 的 `NotificationRecord` 块；避免 512KB 上限和全量输出。
 - 识别：块内包含 **`视频通话`、`语音通话`、`视频电话`、`语音电话`** 即判为来电；排除 `未接来电/未接听/已取消/已结束/已拒绝/通话结束/已挂断/对方拒绝/group summary`。
@@ -216,7 +216,7 @@
   - 用 root `cmd audio set-stream-volume 2 <target>` / `3 <target>` 把铃声/媒体提到最大音量至少 30%（只升不降）；失败时尝试 `cmd media_session volume` 与 `AudioManager.setStreamVolume`；
   - 在主线程调用 `WeChatTriggerHelper.dispatch(ctx, cl)`，通过 `wx5.j.c().G()` 找带 19999 触发的自动指令，反射调用 `lw5.j.B(ids, "wechat_call", false)` 执行它们的「就」任务。
 - 结束后恢复 `ringerMode`、`zen_mode`、`alert_slider_mode`，**按用户要求音量不恢复**；如果 store 被清空，也会恢复并停止轮询。
-- 日志写小布私有目录 `xb_wechat_diag.txt`；自动指令编辑页「调试信息」展开后会显示 `WXHOST` 日志（含微信通知块/命中/root 命令失败），并提供「复制日志」按钮。
+- 日志通过 `HostWeChatLog` 广播转发到模块 App；模块 App 的 `WeChatLogReceiver` 写到自己的 `files/xb_wechat_diag.txt`，管理页「微信语音/视频来电」里查看/复制。**日志文件不在小布目录**。
 - 需要给小布指令 root 权限；不需要模块 App 的通知使用权、勿扰权限，也不需要把微信加入 LSPosed 作用域。
 
 **自动指令「如果」触发条件**（v5.0 起）：
@@ -229,7 +229,7 @@
   - `ShortcutTrigger.getComponentDesc()`：返回「微信语音/视频来电时执行」；
   - `bp1.setShortcutTrigger` / `Shortcut.checkAutoShortcutConfigureFinished`：确保 `configSettingValue` 非空（v5.0.1 修复完成按钮灰色）。
 - 保存时 `HookEntry.hookShortcutSave`（`wx5.a0(Shortcut)`）检查快捷方式是否带 19999，写 `xb_wechat_ring.json`（`WeChatRingStore`）；`WeChatTriggerHelper.reconcile` 启动 6s 后全量校正一次。**不再有模块 App 广播同步**。
-- 管理页不再显示微信开关/通知使用权/微信日志；这些都在小布编辑页。
+- 管理页只显示/复制小布转发来的微信日志，不再显示微信开关/通知使用权；触发条件仍在小布编辑页。
 
 **v5.0.1 修复**：`ShortcutTrigger.configSettingValue` 为空会被 `Shortcut.checkAutoShortcutConfigureFinished()` 判为未配置，导致完成按钮灰色。现在补一个 `ConfigSettingValue.ListOptionsValue(value="wechat")`；`getComponentDesc` 仍显示自定义文案，`vs6.a` 仍过滤该触发。
 
@@ -239,6 +239,7 @@
 
 - 状态卡：小布版本与适配检查、root、小布进程 pid、模块加载记录、已配置条件数、**来电响铃指令数**（读 `Shell.CALL_FILE`，统计 `id>0` 的项）。
 - 快捷操作：刷新状态、打开小布指令、重启小布（`AppRestarter`）、复制项目链接、打开酷安主页 / GitHub / Releases。
+- 微信日志区：只显示/复制小布进程通过 `HostWeChatLog` 转发的 `xb_wechat_diag.txt`；不做通知监听，不显示通知使用权/微信开关。
 - 已配置的指令列表（过滤 id≤0 临时槽）。
 - 备份恢复：导出/导入条件 JSON（剪贴板）。
 - 运行日志：读 `xb_diag.txt`，清空。
@@ -255,7 +256,7 @@
   - `module.prop`：`name`、`description`、`minApiVersion=101`、`targetApiVersion=102`、`staticScope=true`
   - `java_init.list`：`com.xiaobu.condition.HookEntry`
   - `scope.list`：`com.coloros.shortcuts`
-- 版本号：`app/build.gradle` 的 `versionCode` / `versionName`；当前 v5.1.0（23）。
+- 版本号：`app/build.gradle` 的 `versionCode` / `versionName`；当前 v5.1.1（24）。
 - 发版步骤：
   1. 改版本号 + 更新 `module.prop` description（如功能变化）+ README 更新日志 + `docs/coolapk-post.md`；
   2. `./gradlew assembleDebug`，把 APK 重命名并上传到 GitHub Releases（tag `vX.Y.Z`，asset 必须包含 `.apk`，`UpdateManager` 才能匹配下载）；
@@ -269,13 +270,13 @@
 ### 6.1 日志位置
 
 - 小布私有目录 `files/xb_diag.txt`（管理页「运行日志」/ 编辑页调试信息）：关键字 `BOOT` / `HOOK` / `HIT` / `CALL` / `WXTRIG`。
-- 小布私有目录 `files/xb_wechat_diag.txt`（自动指令编辑页「调试信息」）：微信通知块、命中/恢复、root 命令失败，关键字 `WXHOST`。
+- 模块 App 私有目录 `files/xb_wechat_diag.txt`（管理页「查看微信监听日志」）：由小布进程通过 `HostWeChatLog` 转发，记录微信通知块/命中/恢复/root 命令失败，关键字 `WECHAT`。
 - logcat：`adb logcat -s XiaoBuCondition`（TAG = `Config.TAG`）。
 - 管理页日志/状态需要 root；编辑页内的条件判定摘要写在 `xb_last_check.txt`，在条件弹层「调试信息」里。
 
 ### 6.2 预期日志
 
-- 启动：`BOOT v5.1.0 pid=.. proc=.. app=17.8.0 ...`，`HOOK e16.a OK / lw5.B OK / tr.i OK / wx5.a0 OK / edit.b(call) OK` 等；
+- 启动：`BOOT v5.1.1 pid=.. proc=.. app=17.8.0 ...`，`HOOK e16.a OK / lw5.B OK / tr.i OK / wx5.a0 OK / edit.b(call) OK` 等；
 - 编辑页打开：`COUI 条件卡片注入 OK, #id new=...`；
 - 点击来电：`HOOK edit.b(call) OK`，弹层打开；
 - 勾选联系人：`来电联系人保存 #id contacts=N ok=true`；
@@ -284,13 +285,13 @@
 - 名单未命中：`CALL 来电 #id 号码=... 不在名单(N人) → 跳过本次指令`；
 - 挂断：`CALL 通话结束：已恢复 ringer=...`。
 
-### 6.3 v5.1.0 / v4.8 微信来电验证点（截至 2026-12-19 未验证）
+### 6.3 v5.1.1 / v4.8 微信来电验证点（截至 2026-12-19 未验证）
 
 1. 「如果」触发条件选择器里是否出现「微信语音/视频来电」（分类应在「通话」附近）；选择后是否直接出现在自动指令的「如果」列表，保存、退出重进仍在；
 2. 添加后右上角「完成」按钮是否可用、能保存；保存后 `xb_wechat_ring.json` 是否有对应 id，小布是否已授予 root；
-3. 打一次微信语音、一次微信视频，小布编辑页「调试信息」里的 `xb_wechat_diag.txt` 是否出现 `宿主微信监听线程启动`、`微信通知块`、`命中微信来电`；`xb_diag.txt` 是否出现 `WXTRIG` 执行指令 id；如果只有 `dumpsys notification 失败` 或 `root 命令失败`，检查小布 root 授权；
+3. 打一次微信语音、一次微信视频，模块 App 管理页「查看微信监听日志」是否出现 `宿主微信监听线程启动（进程=...）`、`微信通知块`、`命中微信来电`；小布 `xb_diag.txt` 是否出现 `WXTRIG` 执行指令 id；如果只有 `dumpsys notification 失败` 或 `root 命令失败`，检查小布 root 授权；
 4. 真实微信语音/视频来电是否被 `HostWeChatMonitor.isWeChatCall` 识别（看 `微信通知块`/`命中微信来电`）；普通微信消息、群消息、未接来电是否不误触发；
-5. 静音 / 振动 / 锁屏 / 后台时，命中后是否切到响铃、免打扰是否关闭、铃声/媒体音量是否升到至少 30%；
+5. 静音 / 振动 / 锁屏 / 后台时，命中后是否切到响铃、免打扰是否关闭、铃声/媒体音量是否升到至少 30%；检查 `cmd audio` 是否生效（日志里 root 命令失败会记录）；
 6. 微信铃声是否真的响（若微信自身铃声不跟随系统响铃模式，需要再考虑模块侧播放提示音兜底）；
 7. 接听 / 拒接 / 未接 / 对方取消后，通知移除或超时是否恢复原响铃模式/勿扰；音量应保持提高后的值不恢复；
 8. 系统通话（蜂窝来电/通话中）期间是否跳过，不覆盖现有来电功能；

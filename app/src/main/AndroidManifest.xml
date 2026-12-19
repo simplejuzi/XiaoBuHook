@@ -44,6 +44,15 @@
             </intent-filter>
         </activity>
 
+        <!-- 只接收小布进程发来的微信监听日志（不是通知监听） -->
+        <receiver
+            android:name=".WeChatLogReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.xiaobu.condition.WECHAT_LOG" />
+            </intent-filter>
+        </receiver>
+
         <!-- 仅用于把下载好的更新包以 content:// 共享给系统安装器 -->
         <provider
             android:name=".ApkProvider"

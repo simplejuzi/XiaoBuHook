@@ -52,7 +52,7 @@ public class HookEntry extends XposedModule {
         weChatRingStore = new WeChatRingStore(currentAppContext());
         CallRingController.init(currentAppContext());
         Context bootCtx = currentAppContext();
-        Diag.log(bootCtx, "BOOT", "v5.1.0 pid=" + android.os.Process.myPid()
+        Diag.log(bootCtx, "BOOT", "v5.1.1 pid=" + android.os.Process.myPid()
                 + " proc=" + processName(bootCtx)
                 + " app=" + appVersion(bootCtx)
                 + " clsLoader=" + (appClassLoader != null));
@@ -65,10 +65,10 @@ public class HookEntry extends XposedModule {
         hookWeChatTrigger();
         hookDiagnostics();
         hookEditPage(appClassLoader);
-        if (TARGET_PKG.equals(processName(bootCtx))) {
+        if (WeChatTriggerHelper.canDispatch(appClassLoader)) {
             scheduleWeChatTriggerReconcile(bootCtx);
-            HostWeChatMonitor.start(bootCtx, appClassLoader, weChatRingStore);
         }
+        HostWeChatMonitor.start(bootCtx, appClassLoader, weChatRingStore);
 
         // 把各入口类/方法是否存在也记一笔（真机排查用）
         Diag.log(bootCtx, "BOOT", "classes: e16=" + (findClass("defpackage.e16") != null)

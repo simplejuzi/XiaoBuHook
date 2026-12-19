@@ -12,7 +12,7 @@
 - **作用域**：仅 **小布指令**（`com.coloros.shortcuts`）
 - **适配版本**：小布指令 **17.8.0**（ColorOS 17 / 一加 16 实测；其他版本未测试）
 - **仓库**：<https://github.com/simplejuzi/XiaoBuHook>
-- **当前版本**：`5.1.0`（`versionCode 23`）
+- **当前版本**：`5.1.1`（`versionCode 24`）
 
 功能有三块（外加一个模块管理页）：
 
@@ -83,10 +83,10 @@ ANDROID_HOME=/path/to/android-sdk GRADLE_USER_HOME=/path/to/gradle-home ./gradle
 | `CallTriggerHelper.java` | 反射操作小布 `wx0`（specId=10015 来电触发）的 `ConfigSettingValue$ListOptionsValue`（`ringing` / `missed`）并刷新编辑页。 |
 | `CallRingController.java` | 来电运行期：通话状态广播（ringing 预取号码、idle 约 1.2s 后恢复）、`handleBeforeExecute` 判断是否来电指令 / 号码是否命中 / 强制响铃并关免打扰 / 挂断恢复、root `dumpsys telephony.registry` 读取来电号码（主线程回退 `TelephonyManager`+缓存）。 |
 | `BatteryProbe.java` | 当前电量百分比读取：`ACTION_BATTERY_CHANGED` 粘性广播优先，`BatteryManager` 兜底，失败返回 -1（无需额外权限）。 |
-| `HostWeChatMonitor.java` | **小布进程内**的微信来电监听/响铃：root 轮询 `dumpsys notification --noredact`，解析 WeChat 通知块，切响铃/提音量，调用 `WeChatTriggerHelper.dispatch`；日志写小布私有目录 `xb_wechat_diag.txt`。 |
+| `HostWeChatMonitor.java` | **小布进程内**的微信来电监听/响铃：root 轮询 `dumpsys notification --noredact`，解析 WeChat 通知块，切响铃/提音量，调用 `WeChatTriggerHelper.dispatch`；通过 `HostWeChatLog` 把日志广播回模块 App。 |
 | `WeChatRingConfig.java` / `WeChatRingStore.java` | 由自定义触发条件推导出的指令 id 集合 / 持久化 `xb_wechat_ring.json`（小布私有目录），只在小布进程使用。 |
 | `WeChatTriggerHelper.java` | 注入触发选择器与规则过滤、按触发条件查找并执行指令（`lw5.B`）。 |
-| `SettingsActivity.java` | 模块管理页（状态、日志、条件列表、导入导出、使用说明/关于/链接、更新入口；不再包含微信监听/权限/日志区）。 |
+| `SettingsActivity.java` | 模块管理页（状态、日志、条件列表、导入导出、使用说明/关于/链接、更新入口；包含微信监听日志查看/复制，但不做通知监听/权限区）。 |
 | `ForegroundApp.java` | 前台 App 检测（OplusActivityManager 多路 → ActivityManager → UsageStats 兜底）。 |
 | `Coui.java` | 从小布资源取 COUI 颜色/字体/圆角，带色值兜底（避免主题 attr 解析成洋红）。 |
 | `Shell.java` | 管理页 root shell（读写小布私有文件）；集中定义 `xb_conditions.json` / `xb_call_ring.json` / `xb_diag.txt` / `xb_last_check.txt` 路径。 |
@@ -109,7 +109,7 @@ ANDROID_HOME=/path/to/android-sdk GRADLE_USER_HOME=/path/to/gradle-home ./gradle
   注意：**不要再在模块里直接调音量**，音量交给小布「就」里的 `task_name_ringing_volume` / `task_name_media_volume`；
   但小布这些任务依赖 `alert_slider_mode` 正常，所以模块来电前会设置 `ringerMode=NORMAL` + 关闭免打扰（`INTERRUPTION_FILTER_ALL`），必要时 `settings put global alert_slider_mode 3`。
 - **新增一种执行条件**：`Config.java` 加字段与 `check()` 判定 → `EditPageInjector.showPanel` 加 UI → 更新 `Config.parse` 兼容旧数据 → 管理页摘要如需展示再改 `SettingsActivity` → 运行期需要系统数据的再加探测类（参考 `BatteryProbe.java`），并在 `HookEntry.blockedReason` 把数据传给 `Config.check`。
-- **改微信来电识别 / 响铃**：`HostWeChatMonitor`（root `dumpsys notification --noredact` 轮询、`isWeChatCall` 关键字/排除规则、`apply`/`restore` 通过 root `cmd audio`/`settings` 改状态）；日志在小布编辑页「调试信息」查看。模块 App 不再监听通知。
+- **改微信来电识别 / 响铃**：`HostWeChatMonitor`（root `dumpsys notification --noredact` 轮询、`isWeChatCall` 关键字/排除规则、`apply`/`restore` 通过 root `cmd audio`/`settings` 改状态）；日志由小布转发到模块 App，在模块 App 管理页查看/复制。模块 App 不做通知监听。
 - **改微信触发条件**：`WeChatTriggerHelper.getCustomSpec`（造 TriggerSpec）、`HookEntry.hookWeChatTrigger`（注入 `lt6.L`/`lt6.p`、过滤 `vs6.a`、`getParamIsValid`/`getComponentDesc`）、`HostWeChatMonitor`（宿主轮询）、`WeChatTriggerHelper.dispatch`（找指令并调用 `lw5.B`）。
 - **适配小布新版本**：用 jadx 反编译小布 APK，按 `docs/AI_HANDOFF.md` 的类/方法表重新定位混淆类（`tr/e16/lw5/wx5/wx0` 等）与资源 id，更新各常量与 `findClass`；升级后先在真机看 `xb_diag.txt` 的 `BOOT/HOOK` 行确认每个 `hooked xxx OK`。
 
@@ -117,7 +117,7 @@ ANDROID_HOME=/path/to/android-sdk GRADLE_USER_HOME=/path/to/gradle-home ./gradle
 
 ## 6. 当前状态 & 待办（重要）
 
-- **v5.1.0 微信触发条件尚未真机验证**：需要确认「如果」触发条件选择器出现「微信语音/视频来电」、选择后能保存并重进仍在、保存后宿主监听线程能读到触发条件、微信来电时能触发响铃并执行「就」任务、普通微信消息不误触发。v5.1.0 改为小布进程 root 轮询通知（模块 App 只负责 Hook），微信日志在小布编辑页「调试信息」里复制。
+- **v5.1.1 微信触发条件尚未真机验证**：需要确认「如果」触发条件选择器出现「微信语音/视频来电」、选择后能保存并重进仍在、保存后宿主监听线程能读到触发条件、微信来电时能触发响铃并执行「就」任务、普通微信消息不误触发。v5.1.0 改为小布进程 root 轮询通知（模块 App 只负责 Hook）；v5.1.1 用文件锁选择唯一宿主监听进程，日志通过广播转回模块 App 显示。
 - **v4.8 的微信识别规则已迁到 `HostWeChatMonitor`**：现在由小布进程 root 轮询通知，需确认静音/振动下切响铃与提音量、普通微信消息不误触发、通话结束恢复且音量不恢复、真实蜂窝来电不冲突；不再需要模块 App 通知使用权。
 - **v4.7 新增的电量条件尚未真机验证**：需要确认编辑页电量卡片能显示、滑块阈值保存后重进仍在、判定时「低于 / 不低于」边界正确、读取不到电量时按不满足处理并能在日志看到原因。
 - **v4.6.3 尚未真机验证完整链路**（截至 2026-12-19）：编辑页来电点击 hook 是否命中、弹层里切换来电/未接来电能否回写并保存、系统通讯录多选 `ClipData` 返回、来电时 root 读号码、静音→响铃是否立即生效、免打扰恢复、广播注册等，都需要真机按 `docs/AI_HANDOFF.md` §6 的清单走一遍。
