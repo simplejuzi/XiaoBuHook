@@ -55,6 +55,7 @@ final class WeChatCallMonitor {
     }
 
     private static Snapshot snapshot;
+    private static volatile boolean listenerConnected;
     private static boolean active;
     private static long lastSeenAt;
     private static Runnable restoreRunnable;
@@ -120,11 +121,18 @@ final class WeChatCallMonitor {
 
     // ———————————————————— NotificationListenerService 回调 ————————————————————
 
+    static boolean isListenerConnected() {
+        return listenerConnected;
+    }
+
     static void onConnected(NotificationListenerService service) {
         if (service == null) return;
         try {
-            if (!isEnabled(service)) return;
+            listenerConnected = true;
             StatusBarNotification[] active = service.getActiveNotifications();
+            int count = active == null ? 0 : active.length;
+            log(service, "监听服务已连接 enabled=" + isEnabled(service) + " active=" + count);
+            if (!isEnabled(service)) return;
             if (active == null) return;
             for (StatusBarNotification sbn : active) {
                 if (isWeChatCall(sbn)) {
@@ -135,6 +143,11 @@ final class WeChatCallMonitor {
         } catch (Throwable t) {
             log(service, "onConnected 异常: " + t);
         }
+    }
+
+    static void onDisconnected(NotificationListenerService service) {
+        listenerConnected = false;
+        log(service, "监听服务已断开");
     }
 
     static void onPosted(NotificationListenerService service, StatusBarNotification sbn) {

@@ -79,6 +79,14 @@ public class SettingsActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        boolean notifyAccess = WeChatCallMonitor.hasNotificationAccess(this);
+        WeChatCallMonitor.log(this, "管理页打开 enabled=" + WeChatCallMonitor.isEnabled(this)
+                + " notifyAccess=" + notifyAccess
+                + " listenerConnected=" + WeChatCallMonitor.isListenerConnected());
+        if (!notifyAccess) {
+            Toast.makeText(this, "通知使用权未开启：微信来电不会触发，请点下面「打开通知使用权设置」",
+                    Toast.LENGTH_LONG).show();
+        }
 
         ScrollView sv = new ScrollView(this);
         sv.setBackgroundColor(C_BG);
@@ -400,8 +408,10 @@ public class SettingsActivity extends Activity {
     private void updateWeChatStatus() {
         if (tvWeChatNotify == null) return;
         boolean notif = WeChatCallMonitor.hasNotificationAccess(this);
-        tvWeChatNotify.setText(notif ? "已开启" : "未开启");
-        tvWeChatNotify.setTextColor(notif ? C_GREEN : C_ORANGE);
+        boolean connected = WeChatCallMonitor.isListenerConnected();
+        tvWeChatNotify.setText(!notif ? "未开启"
+                : (connected ? "已开启 · 监听服务已连接" : "已开启 · 监听服务未连接"));
+        tvWeChatNotify.setTextColor(notif && connected ? C_GREEN : C_ORANGE);
         boolean policy = WeChatCallMonitor.hasPolicyAccess(this);
         tvWeChatPolicy.setText(policy ? "已开启" : "未开启（有 root 可兜底）");
         tvWeChatPolicy.setTextColor(policy ? C_GREEN : C_ORANGE);
@@ -450,7 +460,9 @@ public class SettingsActivity extends Activity {
             try {
                 Shell.Read r = Shell.read(Shell.DIAG_FILE);
                 if (r.ok) xiaobu = r.content;
-                else xiaobuError = r.error == null ? "（小布日志还不存在）" : r.error;
+                else xiaobuError = r.error == null
+                        ? "（未找到：请确认 LSPosed 已启用本模块、作用域勾选小布指令，并在本页点『重启小布指令』）"
+                        : r.error;
             } catch (Throwable t) {
                 xiaobuError = "读取失败：" + t;
             }

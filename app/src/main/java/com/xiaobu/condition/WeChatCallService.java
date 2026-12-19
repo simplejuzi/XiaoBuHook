@@ -10,9 +10,21 @@ import android.service.notification.StatusBarNotification;
 public class WeChatCallService extends NotificationListenerService {
 
     @Override
+    public void onCreate() {
+        super.onCreate();
+        WeChatCallMonitor.log(this, "通知监听服务 onCreate");
+    }
+
+    @Override
     public void onListenerConnected() {
         super.onListenerConnected();
         WeChatCallMonitor.onConnected(this);
+    }
+
+    @Override
+    public void onListenerDisconnected() {
+        super.onListenerDisconnected();
+        WeChatCallMonitor.onDisconnected(this);
     }
 
     @Override
