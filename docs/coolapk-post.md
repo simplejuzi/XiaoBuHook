@@ -12,39 +12,13 @@
 
 项目开源地址：https://github.com/simplejuzi/XiaoBuHook
 
-一个给 ColorOS「小布指令」自动指令增加执行条件的 LSPosed 模块。
+小布指令的自动指令平时用着挺方便，但都是无条件触发的，比如连上蓝牙就自动打开汽水音乐，打游戏时也会被切走。这个 LSPosed 模块给每条自动指令加上执行条件：前台 App 黑名单 / 白名单、屏幕亮熄、锁屏解锁、时间段、充电状态，条件不满足就跳过这次执行。
 
-小布指令的自动指令默认无条件触发，比如连上蓝牙就打开汽水音乐，打游戏时也会被切走。装上这个模块后，可以给每条自动指令单独设置执行条件：前台 App 黑名单 / 白名单、屏幕亮熄、锁屏解锁、时间段、充电状态，支持「全部满足」或「任一满足」。条件不满足，这次自动指令直接静默跳过。
+适配：小布指令 17.8.0（ColorOS 17 / 一加 16 实测），LSPosed API 102，作用域勾选「小布指令」，免费无广告、不收集数据；其他版本未测试，可自行测试，有问题欢迎反馈。
 
-▍支持平台与版本
-
-• 系统：ColorOS 17（OPPO / 一加，一加 16 实测）
-• 小布指令：17.8.0（仅适配此版本）
-• 框架：LSPosed，libxposed API 102
-• 作用域：只需勾选「小布指令」
-• 模块：Android 9+（minSdk 28），targetSdk 35，约 214 KB
-• root：编辑页设置条件不需要额外 root，管理页读取状态 / 导入导出需要 root
-• 免费、无广告、不收集任何数据
-
-▍怎么用
-
-1. 安装 APK，在 LSPosed 启用「小布指令hook」，作用域勾选「小布指令」；
-2. 打开模块 App，点「重启小布指令」；
-3. 打开小布指令 → 编辑任意一条已有的自动指令 → 在「如果 / 就」下方找到「执行条件」，开启后按需设置即可，改完立即生效。
-
-▍其他
-
-• 每条指令的条件独立保存；支持复制 / 粘贴套用到其它指令；应用可按名称或包名搜索
-• 管理页可查看运行状态与运行日志、总览和清除已配置条件、导入导出备份
-• 支持应用内检查更新（GitHub Releases）
-• 新建的指令需先保存一次，重新进入编辑页才会出现条件卡片
-• 小布指令升级后可能需要等待模块适配
-
-▍相关链接
-
-GitHub 仓库：https://github.com/simplejuzi/XiaoBuHook
-最新版下载：https://github.com/simplejuzi/XiaoBuHook/releases/latest
-作者酷安主页：https://www.coolapk.com/u/2456761
+GitHub：https://github.com/simplejuzi/XiaoBuHook
+下载：https://github.com/simplejuzi/XiaoBuHook/releases/latest
+酷安主页：https://www.coolapk.com/u/2456761
 
 
 ## 话题 / 标签建议
@@ -61,7 +35,3 @@ GitHub 仓库：https://github.com/simplejuzi/XiaoBuHook
 6. 首次打开弹窗的「三步上手」说明
 
 > 截图尽量带上真实使用场景（游戏在前台 + 条件卡片）；露出设备号、聊天对象等隐私信息记得打码。
-
-## 评论区置顶补充（可选）
-
-> 补充：这是 LSPosed 模块，不是独立 App，必须装 LSPosed 并勾选「小布指令」作用域；当前只适配小布指令 17.8.0（ColorOS 17 实测）。条件保存在小布自己的数据目录，覆盖安装 / 更新不会丢。
