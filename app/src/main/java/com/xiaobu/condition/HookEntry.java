@@ -36,6 +36,7 @@ public class HookEntry extends XposedModule {
             "com.coloros.shortcuts.ui.my.auto.edit.BaseEditAutoShortcutActivity";
 
     private volatile ConditionStore store;
+    private volatile CallRingStore callRingStore;
     private volatile ClassLoader appClassLoader;
 
     @Override
@@ -46,8 +47,10 @@ public class HookEntry extends XposedModule {
 
         appClassLoader = param.getClassLoader();
         store = new ConditionStore(currentAppContext());
+        callRingStore = new CallRingStore(currentAppContext());
+        CallRingController.init(currentAppContext());
         Context bootCtx = currentAppContext();
-        Diag.log(bootCtx, "BOOT", "v4.4 pid=" + android.os.Process.myPid()
+        Diag.log(bootCtx, "BOOT", "v4.6 pid=" + android.os.Process.myPid()
                 + " proc=" + processName(bootCtx)
                 + " app=" + appVersion(bootCtx)
                 + " clsLoader=" + (appClassLoader != null));
@@ -56,6 +59,7 @@ public class HookEntry extends XposedModule {
         hookLw5Execute();
         hookLw5OneKey();
         hookTrCanRun();
+        hookShortcutSave();
         hookDiagnostics();
         hookEditPage(appClassLoader);
 
@@ -63,6 +67,7 @@ public class HookEntry extends XposedModule {
         Diag.log(bootCtx, "BOOT", "classes: e16=" + (findClass("defpackage.e16") != null)
                 + " lw5=" + (findClass("defpackage.lw5") != null)
                 + " tr=" + (findClass("defpackage.tr") != null)
+                + " wx5=" + (findClass("defpackage.wx5") != null)
                 + " storeFile=" + (store != null && store.getFile() != null
                 ? (store.getFile().exists() + ":" + store.getFile().length() + ":" + store.getFile().getAbsolutePath())
                 : "null"));
@@ -163,6 +168,25 @@ public class HookEntry extends XposedModule {
                     ProbeCache cache = new ProbeCache();
                     Diag.log(currentAppContext(), "HIT", "lw5.B ids=" + ids + " conds=" + condSummary(ids));
                     List<Object> kept = filterIds(ids, "lw5.B", cache);
+                    ensureCallRingStore();
+                    boolean ringSkipped = false;
+                    for (int i = kept.size() - 1; i >= 0; i--) {
+                        Object o = kept.get(i);
+                        int id;
+                        try {
+                            id = ((Number) o).intValue();
+                        } catch (Throwable t) {
+                            continue;
+                        }
+                        if (CallRingController.handleBeforeExecute(currentAppContext(),
+                                appClassLoader, id, callRingStore)) {
+                            kept.remove(i);
+                            ringSkipped = true;
+                        }
+                    }
+                    if (ringSkipped) {
+                        Log.i(Config.TAG, "[lw5.B] 来电响铃跳过部分指令，剩余 " + kept.size());
+                    }
                     if (kept.size() == ids.size()) return chain.proceed();
                     if (kept.isEmpty()) {
                         Log.i(Config.TAG, "[lw5.B] 全部被拦截，不执行 ids=" + ids);
@@ -272,6 +296,92 @@ public class HookEntry extends XposedModule {
         } catch (Throwable t) {
             Log.e(Config.TAG, "hook tr.i 失败", t);
             Diag.log(currentAppContext(), "HOOK", "tr.i FAIL " + t);
+        }
+    }
+
+    // ———————————————————— 新建指令保存后绑定条件 ————————————————————
+
+    /**
+     * 新建指令编辑页里 key_shortcut_id=0，用户此时设置的条件 / 来电响铃配置先写在临时槽位 0。
+     * 点击保存时 bp1 会调用 wx5#a0(Shortcut) 插入数据库并返回新 id，
+     * 这里在拿到新 id 后把 0 号槽位迁移到真实指令 id 上。
+     */
+    private void hookShortcutSave() {
+        try {
+            Class<?> repo = findClass("defpackage.wx5");
+            Class<?> shortcutCls = findClass("com.coloros.shortcuts.framework.db.entity.Shortcut");
+            if (repo == null || shortcutCls == null) {
+                Diag.log(currentAppContext(), "HOOK", "wx5.a0 MISSING cls");
+                return;
+            }
+            Method save = findMethodExact(repo, "a0", new Class<?>[]{shortcutCls});
+            if (save == null) {
+                Diag.log(currentAppContext(), "HOOK", "wx5.a0 MISSING method");
+                return;
+            }
+            hook(save).intercept(chain -> {
+                int oldId = -1;
+                try {
+                    oldId = shortcutIdOf(chain.getArgs().get(0));
+                } catch (Throwable ignored) {
+                }
+                Object ret = chain.proceed();
+                try {
+                    int newId = ret instanceof Number ? ((Number) ret).intValue() : -1;
+                    if (newId > 0 && oldId <= 0) {
+                        migratePending(newId);
+                    }
+                } catch (Throwable t) {
+                    Log.e(Config.TAG, "新建指令条件绑定失败", t);
+                }
+                return ret;
+            });
+            Log.i(Config.TAG, "hooked wx5.a0 OK");
+            Diag.log(currentAppContext(), "HOOK", "wx5.a0 OK");
+        } catch (Throwable t) {
+            Log.e(Config.TAG, "hook wx5.a0 失败", t);
+            Diag.log(currentAppContext(), "HOOK", "wx5.a0 FAIL " + t);
+        }
+    }
+
+    /** 把 id=0 的临时条件 / 来电响铃配置迁移到新保存指令的 id 上并落盘。 */
+    private void migratePending(int newId) {
+        Context ctx = currentAppContext();
+        if (store == null) {
+            synchronized (this) {
+                if (store == null) store = new ConditionStore(ctx);
+            }
+        }
+        boolean condMoved = false;
+        try {
+            if (store.has(0)) {
+                Config c = store.get(0);
+                store.put(newId, c);
+                store.remove(0);
+                boolean ok = store.save();
+                condMoved = ok;
+                Log.i(Config.TAG, "新建指令 #" + newId + " 绑定执行条件 ok=" + ok);
+                Diag.log(ctx, "MIGRATE", "条件 #0 -> #" + newId + " ok=" + ok);
+            }
+        } catch (Throwable t) {
+            Log.e(Config.TAG, "迁移执行条件失败", t);
+        }
+        if (callRingStore == null) {
+            synchronized (this) {
+                if (callRingStore == null) callRingStore = new CallRingStore(ctx);
+            }
+        }
+        try {
+            if (callRingStore.has(0)) {
+                CallRingConfig cfg = callRingStore.get(0);
+                callRingStore.put(newId, cfg);
+                callRingStore.remove(0);
+                boolean ok = callRingStore.save();
+                Log.i(Config.TAG, "新建指令 #" + newId + " 绑定来电响铃 ok=" + ok);
+                Diag.log(ctx, "MIGRATE", "来电响铃 #0 -> #" + newId + " ok=" + ok);
+            }
+        } catch (Throwable t) {
+            Log.e(Config.TAG, "迁移来电响铃配置失败", t);
         }
     }
 
@@ -526,16 +636,105 @@ public class HookEntry extends XposedModule {
                     if (!(thisObj instanceof Activity)) return result;
                     Activity activity = (Activity) thisObj;
                     int shortcutId = activity.getIntent().getIntExtra("key_shortcut_id", 0);
+                    boolean freshStart = chain.getArgs().isEmpty()
+                            || chain.getArgs().get(0) == null;
                     ensureStore();
-                    EditPageInjector.inject(activity, shortcutId, store);
+                    ensureCallRingStore();
+                    EditPageInjector.inject(activity, shortcutId, store, callRingStore, freshStart);
                 } catch (Throwable t) {
                     Log.e(Config.TAG, "编辑页注入异常", t);
                 }
                 return result;
             });
             Log.i(Config.TAG, "hooked 编辑页 onCreate OK");
+
+            // 点击「如果」里的来电触发项 → 弹联系人设置；跳过原生「来电/未接来电」小弹窗
+            try {
+                Class<?> wx0Cls = findClass("defpackage.wx0");
+                Method rowClick = wx0Cls != null
+                        ? findMethodExact(editCls, "b",
+                        new Class<?>[]{wx0Cls, android.view.View.class})
+                        : null;
+                if (rowClick == null) {
+                    for (Method m : editCls.getDeclaredMethods()) {
+                        Class<?>[] pt = m.getParameterTypes();
+                        if ("b".equals(m.getName()) && pt.length == 2
+                                && android.view.View.class.isAssignableFrom(pt[1])) {
+                            m.setAccessible(true);
+                            rowClick = m;
+                            break;
+                        }
+                    }
+                }
+                if (rowClick != null) {
+                    hook(rowClick).intercept(chain -> {
+                        try {
+                            Object wx0 = chain.getArgs().get(0);
+                            if (CallTriggerHelper.isCallTrigger(wx0)) {
+                                Object thisObj = chain.getThisObject();
+                                if (thisObj instanceof Activity) {
+                                    Activity act = (Activity) thisObj;
+                                    int sid = act.getIntent().getIntExtra("key_shortcut_id", 0);
+                                    ensureCallRingStore();
+                                    final CallRingStore cs = callRingStore;
+                                    act.runOnUiThread(() -> EditPageInjector.showCallTriggerSheet(
+                                            act, wx0, sid, cs));
+                                    return null;
+                                }
+                            }
+                        } catch (Throwable t) {
+                            Log.e(Config.TAG, "来电触发点击 hook 异常", t);
+                        }
+                        return chain.proceed();
+                    });
+                    Diag.log(currentAppContext(), "HOOK", "edit.b(call) OK");
+                    Log.i(Config.TAG, "hooked 来电触发点击 OK");
+                } else {
+                    Diag.log(currentAppContext(), "HOOK", "edit.b(call) MISSING");
+                }
+            } catch (Throwable t) {
+                Log.w(Config.TAG, "hook 来电触发点击失败: " + t.getMessage());
+            }
+
+            // 联系人选择器结果回调
+            try {
+                Method onAct = findMethodExact(editCls, "onActivityResult",
+                        new Class<?>[]{int.class, int.class, android.content.Intent.class});
+                if (onAct != null) {
+                    hook(onAct).intercept(chain -> {
+                        try {
+                            int req = ((Number) chain.getArgs().get(0)).intValue();
+                            if (req == EditPageInjector.REQ_CONTACT) {
+                                Object thisObj = chain.getThisObject();
+                                if (thisObj instanceof Activity) {
+                                    EditPageInjector.handleActivityResult((Activity) thisObj, req,
+                                            ((Number) chain.getArgs().get(1)).intValue(),
+                                            (android.content.Intent) chain.getArgs().get(2));
+                                }
+                                return null;
+                            }
+                        } catch (Throwable t) {
+                            Log.e(Config.TAG, "onActivityResult hook 异常", t);
+                        }
+                        return chain.proceed();
+                    });
+                    Diag.log(currentAppContext(), "HOOK", "edit.onActivityResult OK");
+                }
+            } catch (Throwable t) {
+                Log.w(Config.TAG, "hook onActivityResult 失败: " + t.getMessage());
+            }
         } catch (Throwable t) {
             Log.e(Config.TAG, "编辑页 hook 失败: " + t.getMessage());
+        }
+    }
+
+    private void ensureCallRingStore() {
+        if (callRingStore == null) {
+            synchronized (this) {
+                if (callRingStore == null) callRingStore = new CallRingStore(currentAppContext());
+            }
+        } else {
+            callRingStore.reload();
         }
     }
 

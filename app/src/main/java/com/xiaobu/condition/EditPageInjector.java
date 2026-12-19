@@ -2,10 +2,13 @@ package com.xiaobu.condition;
 
 import android.app.Activity;
 import android.app.Dialog;
+import android.content.ContentResolver;
 import android.content.Context;
+import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
+import android.database.Cursor;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
@@ -13,6 +16,8 @@ import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.text.Editable;
 import android.text.InputType;
+import android.net.Uri;
+import android.provider.ContactsContract;
 import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.util.Log;
@@ -31,6 +36,7 @@ import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.NumberPicker;
 import android.widget.ScrollView;
+import android.widget.SeekBar;
 import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -55,12 +61,42 @@ public final class EditPageInjector {
 
     private static final int ID_RECYCLER_VIEW = 0x7f0904e0; // R.id.recycler_view
     private static final String TAG_CARD = "xb_condition_card";
+    private static final String TAG_CALL_CARD = "xb_call_ring_card";
+    public static final int REQ_CONTACT = 0x58A1;
 
-    public static void inject(final Activity activity, final int shortcutId, final ConditionStore store) {
+    public static void inject(final Activity activity, final int shortcutId,
+                              final ConditionStore store) {
+        inject(activity, shortcutId, store, null);
+    }
+
+    public static void inject(final Activity activity, final int shortcutId,
+                              final ConditionStore store, final CallRingStore callStore) {
+        inject(activity, shortcutId, store, callStore, true);
+    }
+
+    public static void inject(final Activity activity, final int shortcutId,
+                              final ConditionStore store, final CallRingStore callStore,
+                              final boolean freshStart) {
         if (activity == null) return;
-        if (shortcutId <= 0) {
-            Log.d(Config.TAG, "新指令尚未保存(id=0)，跳过注入条件卡片");
-            return;
+        final boolean isNew = shortcutId <= 0;
+        if (isNew && freshStart) {
+            // 新建指令尚未保存（id=0）：清掉上一次新建未保存残留的临时配置
+            try {
+                if (store != null && store.has(0)) {
+                    store.remove(0);
+                    store.save();
+                }
+            } catch (Throwable t) {
+                Log.w(Config.TAG, "清理临时条件失败: " + t.getMessage());
+            }
+            try {
+                if (callStore != null && callStore.has(0)) {
+                    callStore.remove(0);
+                    callStore.save();
+                }
+            } catch (Throwable t) {
+                Log.w(Config.TAG, "清理临时来电响铃配置失败: " + t.getMessage());
+            }
         }
         activity.runOnUiThread(() -> {
             try {
@@ -70,10 +106,10 @@ public final class EditPageInjector {
                     return;
                 }
                 ViewGroup container = (ViewGroup) rv.getParent();
-                for (int i = 0; i < container.getChildCount(); i++) {
-                    if (TAG_CARD.equals(container.getChildAt(i).getTag())) {
+                for (int i = container.getChildCount() - 1; i >= 0; i--) {
+                    Object tag = container.getChildAt(i).getTag();
+                    if (TAG_CARD.equals(tag) || TAG_CALL_CARD.equals(tag)) {
                         container.removeViewAt(i);
-                        break;
                     }
                 }
                 int index = container.indexOfChild(rv) + 1;
@@ -85,10 +121,11 @@ public final class EditPageInjector {
                         Coui.dp(activity, 16), Coui.dp(activity, 4));
                 card.setLayoutParams(lp);
                 container.addView(card, index);
-                Log.i(Config.TAG, "COUI 条件卡片注入 OK, #" + shortcutId);
+                Log.i(Config.TAG, "COUI 条件卡片注入 OK, #" + shortcutId + " new=" + isNew);
             } catch (Throwable t) {
-                Log.e(Config.TAG, "注入条件卡片失败", t);
+                Log.e(Config.TAG, "注入卡片失败", t);
             }
+            attachCallTriggerHint(activity);
         });
     }
 
@@ -224,7 +261,9 @@ public final class EditPageInjector {
         title.setTextColor(Coui.textPrimary(c));
         title.setTypeface(Coui.medium());
         TextView sub = new TextView(c);
-        sub.setText("仅对这条自动指令生效 · 指令 #" + shortcutId);
+        sub.setText(shortcutId <= 0
+                ? "新建指令 · 保存后自动绑定 · 对所有指令生效"
+                : "仅对这条自动指令生效 · 指令 #" + shortcutId);
         sub.setTextSize(13);
         sub.setTextColor(Coui.textSecondary(c));
         sub.setPadding(0, Coui.dp(c, 2), 0, 0);
@@ -627,6 +666,984 @@ public final class EditPageInjector {
         });
 
         dialog.show();
+    }
+
+    // ———————————————————— 「如果 → 来电」联系人设置弹层 ————————————————————
+
+    /**
+     * 用户在小布编辑页点击「如果」里的来电触发项时弹出：
+     *   - 触发时机：来电 / 有未接来电
+     *   - 来电联系人：全部来电（不选）/ 指定联系人（可逐个添加、移除、清空）
+     * 音量不在本弹层设置，直接用小布「就」里自带的铃声音量 / 媒体音量任务。
+     */
+    public static void showCallTriggerSheet(final Activity a, final Object wx0,
+                                            final int shortcutId, final CallRingStore store) {
+        if (a == null || wx0 == null || store == null) return;
+        final Context c = a;
+        final CallRingConfig[] holder = { store.get(shortcutId).copy() };
+        // 新建的来电触发可能还没选「来电/未接来电」，先落一个默认值「来电」，否则小布触发规则拿不到 value
+        if (!CallTriggerHelper.hasOptionValue(wx0)) {
+            CallTriggerHelper.setOption(a, wx0, false);
+        }
+        final boolean[] missed = { CallTriggerHelper.isMissed(wx0) };
+
+        LinearLayout root = new LinearLayout(c);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackground(topRound(c, Coui.cardBg(c), 28));
+
+        View handle = new View(c);
+        GradientDrawable hbg = new GradientDrawable();
+        hbg.setColor(Coui.divider(c));
+        hbg.setCornerRadius(Coui.dp(c, 2));
+        handle.setBackground(hbg);
+        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(Coui.dp(c, 36), Coui.dp(c, 4));
+        hlp.topMargin = Coui.dp(c, 10);
+        hlp.bottomMargin = Coui.dp(c, 4);
+        hlp.gravity = Gravity.CENTER_HORIZONTAL;
+        root.addView(handle, hlp);
+
+        LinearLayout header = new LinearLayout(c);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(Coui.dp(c, 22), Coui.dp(c, 8), Coui.dp(c, 20), Coui.dp(c, 10));
+        LinearLayout titleBox = new LinearLayout(c);
+        titleBox.setOrientation(LinearLayout.VERTICAL);
+        titleBox.setLayoutParams(new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        TextView title = new TextView(c);
+        title.setText("来电");
+        title.setTextSize(21);
+        title.setTextColor(Coui.textPrimary(c));
+        title.setTypeface(Coui.medium());
+        TextView sub = new TextView(c);
+        sub.setText(shortcutId <= 0
+                ? "新建指令 · 保存后自动绑定"
+                : "仅对这条自动指令生效 · 指令 #" + shortcutId);
+        sub.setTextSize(13);
+        sub.setTextColor(Coui.textSecondary(c));
+        sub.setPadding(0, Coui.dp(c, 2), 0, 0);
+        titleBox.addView(title);
+        titleBox.addView(sub);
+        header.addView(titleBox);
+        root.addView(header);
+
+        ScrollView scroller = new ScrollView(c);
+        scroller.setLayoutParams(new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
+        scroller.setClipToPadding(false);
+        LinearLayout body = new LinearLayout(c);
+        body.setOrientation(LinearLayout.VERTICAL);
+        int bodyPad = Coui.dp(c, 18);
+        body.setPadding(bodyPad, 0, bodyPad, Coui.dp(c, 12));
+        scroller.addView(body);
+        root.addView(scroller);
+
+        final Dialog[] dialogHolder = new Dialog[1];
+        final Runnable[] refreshRange = new Runnable[1];
+        final Runnable[] pickAdd = new Runnable[1];
+
+        // —— 触发时机 ——
+        LinearLayout timeCard = groupCard(c);
+        timeCard.addView(rowTitle(c, "触发时机"));
+        final PillGroup[] timePills = new PillGroup[1];
+        timePills[0] = new PillGroup(c, new String[]{"来电", "有未接来电"},
+                missed[0] ? 1 : 0, () -> {
+            missed[0] = timePills[0].getIndex() == 1;
+            CallTriggerHelper.setOption(a, wx0, missed[0]);
+            if (refreshRange[0] != null) refreshRange[0].run();
+        });
+        timeCard.addView(timePills[0].view, pillRowLp(c));
+        body.addView(timeCard);
+
+        // —— 来电联系人 ——
+        final LinearLayout contactCard = groupCard(c);
+        contactCard.addView(rowTitle(c, "来电联系人"));
+        final LinearLayout contactBody = new LinearLayout(c);
+        contactBody.setOrientation(LinearLayout.VERTICAL);
+        contactCard.addView(contactBody);
+        body.addView(contactCard);
+
+        TextView tip = new TextView(c);
+        tip.setText("未勾选联系人 = 全部来电都执行；点击「选择联系人」可一次勾选多位，只有勾选的联系人来电时才执行。"
+                + "来电时模块会先把手机切到响铃并关闭免打扰，再执行「就」里的铃声音量等任务，挂断后恢复原模式与音量。");
+        tip.setTextSize(12);
+        tip.setTextColor(Coui.textTertiary(c));
+        tip.setLineSpacing(Coui.dp(c, 2), 1f);
+        tip.setPadding(Coui.dp(c, 4), Coui.dp(c, 2), Coui.dp(c, 4), Coui.dp(c, 6));
+        body.addView(tip);
+
+        // 底部按钮
+        root.addView(divider(c));
+        LinearLayout actions = new LinearLayout(c);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        actions.setGravity(Gravity.CENTER_VERTICAL);
+        actions.setPadding(Coui.dp(c, 8), Coui.dp(c, 2), Coui.dp(c, 8), Coui.dp(c, 8));
+        TextView btnDone = footerBtn(c, "完成", Coui.blue(c));
+        btnDone.setTypeface(Coui.medium());
+        actions.addView(btnDone);
+        root.addView(actions);
+
+        pickAdd[0] = () -> {
+            if (dialogHolder[0] != null) dialogHolder[0].dismiss();
+            pickContacts(a, list -> {
+                int before = holder[0].contacts.size();
+                if (list != null) {
+                    for (CallRingConfig.Contact ct : list) {
+                        if (ct != null) holder[0].addContact(ct.name, ct.number);
+                    }
+                }
+                int added = holder[0].contacts.size() - before;
+                if (added > 0) {
+                    persistContacts(store, shortcutId, holder[0]);
+                    Toast.makeText(a, "已勾选 " + holder[0].contacts.size()
+                            + " 位联系人（新添加 " + added + " 位）", Toast.LENGTH_SHORT).show();
+                }
+                refreshCallTriggerHint(a);
+                showCallTriggerSheet(a, wx0, shortcutId, store);
+            });
+        };
+
+        refreshRange[0] = () -> {
+            contactBody.removeAllViews();
+            if (missed[0]) {
+                contactCard.setVisibility(View.GONE);
+                return;
+            }
+            contactCard.setVisibility(View.VISIBLE);
+            final int n = holder[0].contacts.size();
+            final boolean all = n == 0;
+
+            TextView state = new TextView(c);
+            state.setText(all ? "当前：全部来电（未勾选联系人）"
+                    : "当前：已勾选 " + n + " 位联系人");
+            state.setTextSize(15);
+            state.setTextColor(Coui.textPrimary(c));
+            state.setTypeface(Coui.medium());
+            state.setPadding(0, Coui.dp(c, 6), 0, Coui.dp(c, 2));
+            contactBody.addView(state);
+
+            TextView subHint = new TextView(c);
+            subHint.setText(all
+                    ? "不勾选任何联系人 = 所有号码来电都执行；点下方按钮可多选联系人。"
+                    : "只有已勾选的联系人来电时才会执行；点击联系人行或「取消勾选」可移除。");
+            subHint.setTextSize(12);
+            subHint.setTextColor(Coui.textSecondary(c));
+            subHint.setLineSpacing(Coui.dp(c, 2), 1f);
+            subHint.setPadding(0, 0, 0, Coui.dp(c, 6));
+            contactBody.addView(subHint);
+
+            if (!all) {
+                for (int i = 0; i < n; i++) {
+                    final int idx = i;
+                    CallRingConfig.Contact ct = holder[0].contacts.get(i);
+                    contactBody.addView(checkedContactRow(c, ct, () -> {
+                        if (idx < holder[0].contacts.size()) holder[0].contacts.remove(idx);
+                        persistContacts(store, shortcutId, holder[0]);
+                        refreshCallTriggerHint(a);
+                        refreshRange[0].run();
+                    }));
+                }
+            }
+
+            TextView add = new TextView(c);
+            add.setText(all ? "＋ 选择联系人（可多选）" : "＋ 继续选择联系人（可多选）");
+            add.setTextSize(14);
+            add.setTextColor(Coui.blue(c));
+            add.setTypeface(Coui.medium());
+            add.setPadding(0, Coui.dp(c, 12), 0, Coui.dp(c, 4));
+            add.setOnClickListener(v -> pickAdd[0].run());
+            contactBody.addView(add);
+
+            if (!all) {
+                TextView clear = new TextView(c);
+                clear.setText("清空已勾选（改为全部来电）");
+                clear.setTextSize(13);
+                clear.setTextColor(Coui.textSecondary(c));
+                clear.setPadding(0, Coui.dp(c, 8), 0, Coui.dp(c, 2));
+                clear.setOnClickListener(v -> {
+                    holder[0].contacts.clear();
+                    persistContacts(store, shortcutId, holder[0]);
+                    refreshCallTriggerHint(a);
+                    refreshRange[0].run();
+                });
+                contactBody.addView(clear);
+            }
+        };
+
+        final Dialog dialog = new Dialog(a);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        dialog.setContentView(root);
+        Window w = dialog.getWindow();
+        if (w != null) {
+            w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            WindowManager.LayoutParams lp = w.getAttributes();
+            lp.width = WindowManager.LayoutParams.MATCH_PARENT;
+            lp.height = (int) (c.getResources().getDisplayMetrics().heightPixels * 0.85);
+            lp.gravity = Gravity.BOTTOM;
+            w.setAttributes(lp);
+            w.setDimAmount(0.6f);
+        }
+        dialogHolder[0] = dialog;
+        btnDone.setOnClickListener(v -> dialog.dismiss());
+        dialog.setOnDismissListener(d -> refreshCallTriggerHint(a));
+        refreshRange[0].run();
+        dialog.show();
+    }
+
+    /** 已勾选联系人行：左侧蓝色勾选框 + 姓名/号码，点击整行或「取消勾选」取消勾选。 */
+    private static LinearLayout checkedContactRow(Context c, CallRingConfig.Contact ct,
+                                                  final Runnable onRemove) {
+        LinearLayout row = new LinearLayout(c);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(Coui.dp(c, 4), Coui.dp(c, 11), Coui.dp(c, 2), Coui.dp(c, 11));
+
+        TextView check = new TextView(c);
+        int sz = Coui.dp(c, 22);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(sz, sz);
+        clp.rightMargin = Coui.dp(c, 12);
+        check.setLayoutParams(clp);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setShape(GradientDrawable.OVAL);
+        bg.setColor(Coui.blue(c));
+        check.setBackground(bg);
+        check.setGravity(Gravity.CENTER);
+        check.setText("✓");
+        check.setTextColor(Color.WHITE);
+        check.setTextSize(13);
+        check.setTypeface(Coui.medium());
+        row.addView(check);
+
+        LinearLayout texts = new LinearLayout(c);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        texts.setLayoutParams(new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        TextView nm = new TextView(c);
+        nm.setText(ct.name == null || ct.name.isEmpty() ? ct.number : ct.name);
+        nm.setTextSize(15);
+        nm.setTextColor(Coui.textPrimary(c));
+        TextView no = new TextView(c);
+        no.setText(ct.number);
+        no.setTextSize(12);
+        no.setTextColor(Coui.textSecondary(c));
+        no.setPadding(0, Coui.dp(c, 1), 0, 0);
+        texts.addView(nm);
+        texts.addView(no);
+        row.addView(texts);
+
+        TextView rm = new TextView(c);
+        rm.setText("取消勾选");
+        rm.setTextSize(13);
+        rm.setTextColor(Coui.textSecondary(c));
+        rm.setPadding(Coui.dp(c, 8), Coui.dp(c, 6), 0, Coui.dp(c, 6));
+        row.addView(rm);
+
+        row.setOnClickListener(v -> {
+            if (onRemove != null) onRemove.run();
+        });
+        return row;
+    }
+
+    private static void persistContacts(CallRingStore store, int shortcutId, CallRingConfig cfg) {
+        try {
+            if (cfg.contacts.isEmpty()) {
+                store.remove(shortcutId);
+            } else {
+                store.put(shortcutId, cfg.copy());
+            }
+            boolean ok = store.save();
+            Log.i(Config.TAG, "来电联系人保存 #" + shortcutId + " contacts="
+                    + cfg.contacts.size() + " ok=" + ok);
+        } catch (Throwable t) {
+            Log.e(Config.TAG, "来电联系人保存失败", t);
+        }
+    }
+
+    /** 单选行：左侧圆形勾选 + 标题 + 说明。 */
+    private static LinearLayout optionRow(Context c, String title, String subtitle,
+                                          boolean selected, Runnable onClick) {
+        LinearLayout row = new LinearLayout(c);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, Coui.dp(c, 10), 0, Coui.dp(c, 10));
+        TextView radio = new TextView(c);
+        int sz = Coui.dp(c, 20);
+        radio.setLayoutParams(new LinearLayout.LayoutParams(sz, sz));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setShape(GradientDrawable.OVAL);
+        if (selected) {
+            bg.setColor(Coui.blue(c));
+        } else {
+            bg.setColor(Color.TRANSPARENT);
+            bg.setStroke(Math.max(1, Coui.dp(c, 1.5f)), Coui.textTertiary(c));
+        }
+        radio.setBackground(bg);
+        radio.setGravity(Gravity.CENTER);
+        radio.setText(selected ? "✓" : "");
+        radio.setTextColor(Color.WHITE);
+        radio.setTextSize(12);
+        radio.setTypeface(Coui.medium());
+        row.addView(radio);
+
+        LinearLayout texts = new LinearLayout(c);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1);
+        tlp.leftMargin = Coui.dp(c, 12);
+        texts.setLayoutParams(tlp);
+        TextView t = new TextView(c);
+        t.setText(title);
+        t.setTextSize(15);
+        t.setTextColor(Coui.textPrimary(c));
+        t.setTypeface(Coui.medium());
+        TextView st = new TextView(c);
+        st.setText(subtitle);
+        st.setTextSize(12);
+        st.setTextColor(Coui.textSecondary(c));
+        st.setPadding(0, Coui.dp(c, 1), 0, 0);
+        texts.addView(t);
+        texts.addView(st);
+        row.addView(texts);
+        row.setOnClickListener(v -> {
+            if (onClick != null) onClick.run();
+        });
+        return row;
+    }
+
+    // ———————————————————— 来电自动响铃卡片与弹层 ————————————————————
+
+    private static View buildCallRingCard(final Activity a, final int shortcutId,
+                                          final CallRingStore store) {
+        LinearLayout wrap = new LinearLayout(a);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        wrap.setTag(TAG_CALL_CARD);
+        wrap.addView(sectionLabel(a, "来电响铃"));
+
+        final CallRingConfig cur = store.get(shortcutId);
+        LinearLayout card = new LinearLayout(a);
+        card.setOrientation(LinearLayout.HORIZONTAL);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(Coui.cardBg(a));
+        bg.setCornerRadius(Coui.dp(a, 20));
+        card.setBackground(bg);
+        card.setPadding(Coui.dp(a, 16), Coui.dp(a, 14), Coui.dp(a, 16), Coui.dp(a, 14));
+
+        TextView icon = new TextView(a);
+        int isz = Coui.dp(a, 36);
+        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(isz, isz);
+        ilp.rightMargin = Coui.dp(a, 12);
+        icon.setLayoutParams(ilp);
+        GradientDrawable ibg = new GradientDrawable();
+        ibg.setShape(GradientDrawable.OVAL);
+        ibg.setColor(cur.enabled ? blueBg(a) : Coui.fillThin(a));
+        icon.setBackground(ibg);
+        icon.setGravity(Gravity.CENTER);
+        icon.setTextSize(15);
+        icon.setTypeface(Coui.medium());
+        icon.setTextColor(cur.enabled ? Coui.blue(a) : Coui.textSecondary(a));
+        icon.setText(cur.enabled ? "✓" : "铃");
+        card.addView(icon);
+
+        LinearLayout texts = new LinearLayout(a);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        texts.setLayoutParams(new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        TextView title = new TextView(a);
+        title.setText("来电时自动响铃");
+        title.setTextSize(16);
+        title.setTextColor(Coui.textPrimary(a));
+        title.setTypeface(Coui.medium());
+        final TextView summary = new TextView(a);
+        summary.setTextSize(13);
+        summary.setTextColor(Coui.textSecondary(a));
+        summary.setPadding(0, Coui.dp(a, 2), 0, 0);
+        summary.setText(callSummary(a, cur));
+        texts.addView(title);
+        texts.addView(summary);
+        card.addView(texts);
+
+        TextView arrow = new TextView(a);
+        arrow.setText("›");
+        arrow.setTextSize(22);
+        arrow.setTextColor(Coui.textTertiary(a));
+        arrow.setPadding(Coui.dp(a, 8), 0, 0, 0);
+        card.addView(arrow);
+
+        card.setOnClickListener(v -> showCallRingPanel(a, shortcutId, store, summary, icon));
+        card.setOnLongClickListener(v -> {
+            if (!store.has(shortcutId)) return true;
+            confirmDelete(a, () -> {
+                store.remove(shortcutId);
+                store.save();
+                summary.setText(callSummary(a, new CallRingConfig()));
+                setEntryIcon(icon, a, false);
+                icon.setText("铃");
+            });
+            return true;
+        });
+        wrap.addView(card);
+        return wrap;
+    }
+
+    private interface ContactsCallback {
+        void onPicked(List<CallRingConfig.Contact> contacts);
+    }
+
+    private static ContactsCallback pendingContacts;
+
+    private static void showCallRingPanel(final Activity a, final int shortcutId,
+                                          final CallRingStore store,
+                                          final TextView entrySummary, final TextView entryIcon) {
+        final Context c = a;
+        final CallRingConfig draft = store.get(shortcutId).copy();
+        final boolean[] hadConfig = {store.has(shortcutId)};
+
+        LinearLayout root = new LinearLayout(c);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackground(topRound(c, Coui.cardBg(c), 28));
+
+        View handle = new View(c);
+        GradientDrawable hbg = new GradientDrawable();
+        hbg.setColor(Coui.divider(c));
+        hbg.setCornerRadius(Coui.dp(c, 2));
+        handle.setBackground(hbg);
+        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(Coui.dp(c, 36), Coui.dp(c, 4));
+        hlp.topMargin = Coui.dp(c, 10);
+        hlp.bottomMargin = Coui.dp(c, 4);
+        hlp.gravity = Gravity.CENTER_HORIZONTAL;
+        root.addView(handle, hlp);
+
+        LinearLayout header = new LinearLayout(c);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(Coui.dp(c, 22), Coui.dp(c, 8), Coui.dp(c, 20), Coui.dp(c, 10));
+        LinearLayout titleBox = new LinearLayout(c);
+        titleBox.setOrientation(LinearLayout.VERTICAL);
+        titleBox.setLayoutParams(new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        TextView title = new TextView(c);
+        title.setText("来电响铃");
+        title.setTextSize(21);
+        title.setTextColor(Coui.textPrimary(c));
+        title.setTypeface(Coui.medium());
+        TextView sub = new TextView(c);
+        sub.setText(shortcutId <= 0
+                ? "新建指令 · 保存后自动绑定 · 来电触发时生效"
+                : "来电触发时生效 · 指令 #" + shortcutId);
+        sub.setTextSize(13);
+        sub.setTextColor(Coui.textSecondary(c));
+        sub.setPadding(0, Coui.dp(c, 2), 0, 0);
+        titleBox.addView(title);
+        titleBox.addView(sub);
+        header.addView(titleBox);
+        root.addView(header);
+
+        ScrollView scroller = new ScrollView(c);
+        scroller.setLayoutParams(new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
+        scroller.setClipToPadding(false);
+        LinearLayout body = new LinearLayout(c);
+        body.setOrientation(LinearLayout.VERTICAL);
+        int bodyPad = Coui.dp(c, 18);
+        body.setPadding(bodyPad, 0, bodyPad, Coui.dp(c, 12));
+        scroller.addView(body);
+        root.addView(scroller);
+
+        // —— 总开关 ——
+        LinearLayout enableCard = groupCard(c);
+        final Switch swEnable = makeSwitch(c);
+        swEnable.setChecked(draft.enabled);
+        enableCard.addView(condHeader(c, "铃", "来电时自动响铃",
+                "静音 / 振动 / 免打扰下也会响铃并调音量", swEnable));
+        body.addView(enableCard);
+
+        // —— 指定联系人 ——
+        LinearLayout contactCard = groupCard(c);
+        contactCard.addView(rowTitle(c, "指定联系人"));
+        TextView contactHint = new TextView(c);
+        contactHint.setText("不选 = 任意来电都生效；选了之后只有名单内的号码才会响铃并执行这条指令。读取来电号码需给「小布指令」授予 root 权限。");
+        contactHint.setTextSize(12);
+        contactHint.setTextColor(Coui.textTertiary(c));
+        contactHint.setLineSpacing(Coui.dp(c, 2), 1f);
+        contactHint.setPadding(0, Coui.dp(c, 6), 0, 0);
+        contactCard.addView(contactHint);
+        final LinearLayout contactsBox = new LinearLayout(c);
+        contactsBox.setOrientation(LinearLayout.VERTICAL);
+        contactCard.addView(contactsBox);
+        body.addView(contactCard);
+
+        // —— 音量 ——
+        LinearLayout volCard = groupCard(c);
+        volCard.addView(rowTitle(c, "音量"));
+        volumeRow(c, volCard, "铃声音量", draft.ringPct, v -> draft.ringPct = v);
+        volumeRow(c, volCard, "媒体音量", draft.mediaPct, v -> draft.mediaPct = v);
+
+        // —— 结束后恢复 ——
+        LinearLayout restoreCard = groupCard(c);
+        final Switch swRestore = makeSwitch(c);
+        swRestore.setChecked(draft.restore);
+        restoreCard.addView(condHeader(c, "恢", "挂断后恢复原模式",
+                "通话结束后恢复来电前的静音状态与音量", swRestore));
+        body.addView(restoreCard);
+
+        TextView tip = new TextView(c);
+        tip.setText("命中来电时：先切到响铃模式、关闭免打扰，再按上方百分比设置铃声与媒体音量；未命中名单则跳过这条指令，不会报错。");
+        tip.setTextSize(12);
+        tip.setTextColor(Coui.textTertiary(c));
+        tip.setLineSpacing(Coui.dp(c, 2), 1f);
+        tip.setPadding(Coui.dp(c, 4), Coui.dp(c, 2), Coui.dp(c, 4), Coui.dp(c, 6));
+        body.addView(tip);
+
+        // 底部按钮
+        root.addView(divider(c));
+        LinearLayout actions = new LinearLayout(c);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        actions.setGravity(Gravity.CENTER_VERTICAL);
+        actions.setPadding(Coui.dp(c, 8), Coui.dp(c, 2), Coui.dp(c, 8), Coui.dp(c, 8));
+        TextView btnDelete = footerBtn(c, "删除", Coui.red(c));
+        TextView btnCancel = footerBtn(c, "取消", Coui.textSecondary(c));
+        TextView btnSave = footerBtn(c, "保存", Coui.blue(c));
+        btnSave.setTypeface(Coui.medium());
+        actions.addView(btnDelete);
+        actions.addView(btnCancel);
+        actions.addView(btnSave);
+        root.addView(actions);
+
+        final Dialog dialog = new Dialog(a);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        dialog.setContentView(root);
+        Window w = dialog.getWindow();
+        if (w != null) {
+            w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            WindowManager.LayoutParams lp = w.getAttributes();
+            lp.width = WindowManager.LayoutParams.MATCH_PARENT;
+            lp.height = (int) (c.getResources().getDisplayMetrics().heightPixels * 0.9);
+            lp.gravity = Gravity.BOTTOM;
+            w.setAttributes(lp);
+            w.setDimAmount(0.6f);
+        }
+
+        final Runnable refreshSummary = () -> entrySummary.setText(callSummary(c, draft));
+        final Runnable refreshIcon = () -> setEntryIcon(entryIcon, c, draft.enabled);
+        final Runnable persistNow = () -> {
+            store.put(shortcutId, draft.copy());
+            boolean ok = store.save();
+            refreshSummary.run();
+            if (!ok) Toast.makeText(c, "保存失败：无法写入小布私有目录", Toast.LENGTH_SHORT).show();
+        };
+        final Runnable autoEnable = () -> {
+            if (!hadConfig[0] && !draft.enabled) {
+                draft.enabled = true;
+                swEnable.setChecked(true);
+            }
+            hadConfig[0] = true;
+        };
+
+        final Runnable[] renderContacts = new Runnable[1];
+        renderContacts[0] = () -> {
+            contactsBox.removeAllViews();
+            if (draft.contacts.isEmpty()) {
+                TextView empty = new TextView(c);
+                empty.setText("未选择（任意来电都生效）");
+                empty.setTextSize(13);
+                empty.setTextColor(Coui.textTertiary(c));
+                empty.setPadding(0, Coui.dp(c, 10), 0, Coui.dp(c, 2));
+                contactsBox.addView(empty);
+            } else {
+                for (int i = 0; i < draft.contacts.size(); i++) {
+                    final int idx = i;
+                    CallRingConfig.Contact ct = draft.contacts.get(i);
+                    LinearLayout row = new LinearLayout(c);
+                    row.setOrientation(LinearLayout.HORIZONTAL);
+                    row.setGravity(Gravity.CENTER_VERTICAL);
+                    row.setPadding(0, Coui.dp(c, 10), 0, Coui.dp(c, 6));
+                    LinearLayout texts = new LinearLayout(c);
+                    texts.setOrientation(LinearLayout.VERTICAL);
+                    texts.setLayoutParams(new LinearLayout.LayoutParams(0,
+                            LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+                    TextView nm = new TextView(c);
+                    nm.setText(ct.name == null || ct.name.isEmpty() ? ct.number : ct.name);
+                    nm.setTextSize(15);
+                    nm.setTextColor(Coui.textPrimary(c));
+                    TextView no = new TextView(c);
+                    no.setText(ct.number);
+                    no.setTextSize(12);
+                    no.setTextColor(Coui.textSecondary(c));
+                    no.setPadding(0, Coui.dp(c, 1), 0, 0);
+                    texts.addView(nm);
+                    texts.addView(no);
+                    row.addView(texts);
+                    TextView rm = new TextView(c);
+                    rm.setText("移除");
+                    rm.setTextSize(13);
+                    rm.setTextColor(Coui.red(c));
+                    rm.setPadding(Coui.dp(c, 12), Coui.dp(c, 6), Coui.dp(c, 2), Coui.dp(c, 6));
+                    rm.setOnClickListener(v -> {
+                        if (idx < draft.contacts.size()) draft.contacts.remove(idx);
+                        persistNow.run();
+                        renderContacts[0].run();
+                    });
+                    row.addView(rm);
+                    contactsBox.addView(row);
+                }
+            }
+            TextView add = new TextView(c);
+            add.setText("＋ 添加联系人");
+            add.setTextSize(14);
+            add.setTextColor(Coui.blue(c));
+            add.setTypeface(Coui.medium());
+            add.setPadding(0, Coui.dp(c, 10), 0, Coui.dp(c, 2));
+            add.setOnClickListener(v -> pickContacts(a, list -> {
+                if (list == null || list.isEmpty()) return;
+                for (CallRingConfig.Contact ct : list) draft.addContact(ct.name, ct.number);
+                autoEnable.run();
+                persistNow.run();
+                renderContacts[0].run();
+                refreshIcon.run();
+            }));
+            contactsBox.addView(add);
+        };
+        renderContacts[0].run();
+
+        swEnable.setOnCheckedChangeListener((b, checked) -> {
+            draft.enabled = checked;
+            refreshSummary.run();
+        });
+        swRestore.setOnCheckedChangeListener((b, checked) -> {
+            draft.restore = checked;
+            refreshSummary.run();
+        });
+        btnDelete.setOnClickListener(v -> {
+            store.remove(shortcutId);
+            store.save();
+            entrySummary.setText(callSummary(c, new CallRingConfig()));
+            setEntryIcon(entryIcon, c, false);
+            entryIcon.setText("铃");
+            dialog.dismiss();
+            Toast.makeText(c, "已删除这条指令的来电响铃设置", Toast.LENGTH_SHORT).show();
+        });
+        btnCancel.setOnClickListener(v -> dialog.dismiss());
+        btnSave.setOnClickListener(v -> {
+            hadConfig[0] = true;
+            draft.ringPct = Math.max(0, Math.min(100, draft.ringPct));
+            draft.mediaPct = Math.max(0, Math.min(100, draft.mediaPct));
+            store.put(shortcutId, draft.copy());
+            boolean ok = store.save();
+            refreshSummary.run();
+            setEntryIcon(entryIcon, c, draft.enabled);
+            dialog.dismiss();
+            String msg = !ok ? "保存失败"
+                    : (draft.enabled ? "已保存，下次来电生效" : "已保存，但未启用");
+            Toast.makeText(c, msg, Toast.LENGTH_SHORT).show();
+            Log.i(Config.TAG, "来电响铃保存 #" + shortcutId + " enabled=" + draft.enabled
+                    + " contacts=" + draft.contacts.size()
+                    + " ring=" + draft.ringPct + " media=" + draft.mediaPct
+                    + " restore=" + draft.restore + " ok=" + ok);
+        });
+
+        dialog.show();
+    }
+
+    private interface IntCallback {
+        void onValue(int v);
+    }
+
+    /** 一行：标签 + 百分比 + 滑块；拖动时回调数值。 */
+    private static TextView volumeRow(Context c, LinearLayout parent, String label,
+                                      int initial, IntCallback cb) {
+        LinearLayout head = new LinearLayout(c);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        hlp.topMargin = Coui.dp(c, 12);
+        head.setLayoutParams(hlp);
+        TextView l = new TextView(c);
+        l.setText(label);
+        l.setTextSize(15);
+        l.setTextColor(Coui.textPrimary(c));
+        l.setLayoutParams(new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        head.addView(l);
+        final TextView val = new TextView(c);
+        val.setText(initial + "%");
+        val.setTextSize(15);
+        val.setTextColor(Coui.blue(c));
+        val.setTypeface(Coui.medium());
+        head.addView(val);
+        parent.addView(head);
+
+        SeekBar sb = new SeekBar(c);
+        sb.setMax(100);
+        sb.setProgress(Math.max(0, Math.min(100, initial)));
+        try {
+            sb.setProgressTintList(ColorStateList.valueOf(Coui.blue(c)));
+            sb.setThumbTintList(ColorStateList.valueOf(Coui.blue(c)));
+            sb.setProgressBackgroundTintList(ColorStateList.valueOf(Coui.fillThin(c)));
+        } catch (Throwable ignored) {
+        }
+        sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                val.setText(progress + "%");
+                cb.onValue(progress);
+            }
+
+            @Override
+            public void onStartTrackingTouch(SeekBar seekBar) {
+            }
+
+            @Override
+            public void onStopTrackingTouch(SeekBar seekBar) {
+            }
+        });
+        parent.addView(sb, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        return val;
+    }
+
+    // ———————————————————— 联系人选择（系统选择器 + 手动兜底） ————————————————————
+
+    /** 调起系统通讯录选择器（支持长按/勾选多选），返回后统一回调解析出的联系人列表。 */
+    private static void pickContacts(final Activity a, final ContactsCallback cb) {
+        pendingContacts = cb;
+        try {
+            Intent i = new Intent(Intent.ACTION_PICK,
+                    ContactsContract.CommonDataKinds.Phone.CONTENT_URI);
+            i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            a.startActivityForResult(i, REQ_CONTACT);
+        } catch (Throwable t) {
+            pendingContacts = null;
+            showManualContactDialog(a, cb, null);
+        }
+    }
+
+    public static void handleActivityResult(final Activity a, int requestCode,
+                                            int resultCode, Intent data) {
+        if (requestCode != REQ_CONTACT) return;
+        final ContactsCallback cb = pendingContacts;
+        pendingContacts = null;
+        if (cb == null) return;
+        if (resultCode != Activity.RESULT_OK || data == null) {
+            cb.onPicked(new ArrayList<>());
+            return;
+        }
+        List<CallRingConfig.Contact> out = new ArrayList<>();
+        try {
+            android.content.ClipData clip = data.getClipData();
+            if (clip != null && clip.getItemCount() > 0) {
+                // 多选：系统联系人选择器把勾选的每一位放进 ClipData
+                for (int i = 0; i < clip.getItemCount(); i++) {
+                    Uri uri = clip.getItemAt(i) == null ? null : clip.getItemAt(i).getUri();
+                    CallRingConfig.Contact ct = queryContact(a, uri);
+                    if (ct != null) out.add(ct);
+                }
+            } else {
+                CallRingConfig.Contact ct = queryContact(a, data.getData());
+                if (ct != null) out.add(ct);
+            }
+        } catch (Throwable t) {
+            Log.w(Config.TAG, "解析联系人结果失败: " + t.getMessage());
+        }
+        if (!out.isEmpty()) {
+            cb.onPicked(out);
+        } else {
+            showManualContactDialog(a, cb, "未读取到联系人号码，可手动输入");
+        }
+    }
+
+    private static CallRingConfig.Contact queryContact(Activity a, Uri uri) {
+        if (a == null || uri == null) return null;
+        String name = null;
+        String number = null;
+        Cursor cur = null;
+        try {
+            ContentResolver cr = a.getContentResolver();
+            cur = cr.query(uri, new String[]{
+                    ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                    ContactsContract.CommonDataKinds.Phone.NUMBER}, null, null, null);
+            if (cur != null && cur.moveToFirst()) {
+                name = cur.getString(0);
+                number = cur.getString(1);
+            }
+        } catch (Throwable t) {
+            Log.w(Config.TAG, "query contact failed: " + t.getMessage());
+        } finally {
+            if (cur != null) {
+                try {
+                    cur.close();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        if (number == null || number.trim().isEmpty()) return null;
+        return new CallRingConfig.Contact(name, number);
+    }
+
+    private static void showManualContactDialog(final Activity a, final ContactsCallback cb,
+                                                String hint) {
+        LinearLayout box = new LinearLayout(a);
+        box.setOrientation(LinearLayout.VERTICAL);
+        int p = Coui.dp(a, 20);
+        box.setPadding(p, p / 2, p, 0);
+        final EditText etName = new EditText(a);
+        etName.setHint("姓名（可选）");
+        etName.setHintTextColor(Coui.textSecondary(a));
+        etName.setTextColor(Coui.textPrimary(a));
+        etName.setTextSize(15);
+        etName.setSingleLine(true);
+        final EditText etNum = new EditText(a);
+        etNum.setHint("电话号码");
+        etNum.setHintTextColor(Coui.textSecondary(a));
+        etNum.setTextColor(Coui.textPrimary(a));
+        etNum.setTextSize(15);
+        etNum.setSingleLine(true);
+        etNum.setInputType(InputType.TYPE_CLASS_PHONE);
+        box.addView(etName);
+        box.addView(etNum);
+        if (hint != null) {
+            TextView tv = new TextView(a);
+            tv.setText(hint);
+            tv.setTextSize(12);
+            tv.setTextColor(Coui.textTertiary(a));
+            box.addView(tv);
+        }
+        new android.app.AlertDialog.Builder(a)
+                .setTitle("添加联系人")
+                .setView(box)
+                .setNegativeButton("取消", (d, w) -> cb.onPicked(new ArrayList<>()))
+                .setPositiveButton("添加", (d, w) -> {
+                    String n = etNum.getText() == null ? "" : etNum.getText().toString().trim();
+                    List<CallRingConfig.Contact> one = new ArrayList<>();
+                    if (!n.isEmpty()) {
+                        String nm = etName.getText() == null ? "" : etName.getText().toString().trim();
+                        one.add(new CallRingConfig.Contact(nm, n));
+                    }
+                    cb.onPicked(one);
+                })
+                .show();
+    }
+
+    // ———————————————————— 编辑页「来电」触发项提示 ————————————————————
+
+    /** 在「如果」的「来电」触发项副标题上追加一行提示，让用户知道可以点击设置联系人。 */
+    private static final String CALL_TRIGGER_HINT = "点击设置联系人与来电范围";
+    private static final java.util.WeakHashMap<View, Boolean> HINT_HOOKED = new java.util.WeakHashMap<>();
+
+    public static void attachCallTriggerHint(final Activity activity) {
+        if (activity == null) return;
+        activity.runOnUiThread(() -> {
+            try {
+                View rv = activity.findViewById(ID_RECYCLER_VIEW);
+                if (!(rv instanceof ViewGroup)) return;
+                final ViewGroup rvGroup = (ViewGroup) rv;
+                Runnable apply = () -> applyCallTriggerHint(rvGroup);
+                apply.run();
+                rv.postDelayed(apply, 350);
+                rv.postDelayed(apply, 1000);
+                if (!HINT_HOOKED.containsKey(rvGroup)) {
+                    HINT_HOOKED.put(rvGroup, Boolean.TRUE);
+                    rvGroup.getViewTreeObserver().addOnGlobalLayoutListener(apply::run);
+                }
+            } catch (Throwable t) {
+                Log.w(Config.TAG, "来电触发提示注入失败: " + t.getMessage());
+            }
+        });
+    }
+
+    public static void refreshCallTriggerHint(final Activity activity) {
+        if (activity == null) return;
+        activity.runOnUiThread(() -> {
+            try {
+                View rv = activity.findViewById(ID_RECYCLER_VIEW);
+                if (rv instanceof ViewGroup) applyCallTriggerHint((ViewGroup) rv);
+            } catch (Throwable ignored) {
+            }
+        });
+    }
+
+    private static void applyCallTriggerHint(ViewGroup rv) {
+        if (rv == null) return;
+        try {
+            List<TextView> tvs = new ArrayList<>();
+            collectTextViews(rv, tvs);
+            for (TextView tv : tvs) {
+                CharSequence tx = tv.getText();
+                if (tx == null || !"来电".equals(tx.toString().trim())) continue;
+                TextView sub = findCallSubtitle(tv);
+                if (sub == null) continue;
+                CharSequence curCs = sub.getText();
+                String cur = curCs == null ? "" : curCs.toString().trim();
+                if (cur.equals(CALL_TRIGGER_HINT) || cur.endsWith(CALL_TRIGGER_HINT)) continue;
+                String desired = cur.isEmpty() ? CALL_TRIGGER_HINT
+                        : cur + " · " + CALL_TRIGGER_HINT;
+                sub.setText(desired);
+                sub.setVisibility(View.VISIBLE);
+                sub.setTextColor(Coui.textSecondary(rv.getContext()));
+                sub.setTextSize(12);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void collectTextViews(View v, List<TextView> out) {
+        if (v == null) return;
+        if (v instanceof TextView) out.add((TextView) v);
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) collectTextViews(g.getChildAt(i), out);
+        }
+    }
+
+    /** 从「来电」标题往上找同一触发行里的小字副标题 TextView。 */
+    private static TextView findCallSubtitle(TextView title) {
+        View node = title;
+        for (int depth = 0; depth < 5 && node != null; depth++) {
+            android.view.ViewParent vp = node.getParent();
+            if (!(vp instanceof ViewGroup)) return null;
+            ViewGroup parent = (ViewGroup) vp;
+            String cls = parent.getClass().getName();
+            if (cls != null && cls.contains("RecyclerView")) return null;
+            List<TextView> tvs = new ArrayList<>();
+            collectTextViews(parent, tvs);
+            if (tvs.size() >= 2) {
+                TextView best = null;
+                for (TextView t : tvs) {
+                    if (t == title) continue;
+                    if (best == null || t.getTextSize() < best.getTextSize()) best = t;
+                }
+                return best;
+            }
+            node = parent;
+        }
+        return null;
+    }
+
+    public static String callSummary(Context c, CallRingConfig cfg) {
+        if (cfg == null || !cfg.hasContent()) {
+            return "未设置，点击添加联系人与音量";
+        }
+        StringBuilder sb = new StringBuilder();
+        if (cfg.contacts.isEmpty()) {
+            sb.append("任意来电");
+        } else {
+            int n = 0;
+            for (CallRingConfig.Contact ct : cfg.contacts) {
+                if (n > 0) sb.append("、");
+                sb.append(ct.name == null || ct.name.isEmpty() ? ct.number : ct.name);
+                if (++n >= 2) {
+                    if (cfg.contacts.size() > 2) sb.append("等").append(cfg.contacts.size()).append("人");
+                    break;
+                }
+            }
+        }
+        sb.append(" · 铃声").append(cfg.ringPct).append("%");
+        sb.append(" · 媒体").append(cfg.mediaPct).append("%");
+        sb.append(cfg.restore ? " · 挂断后恢复" : " · 保持响铃");
+        if (!cfg.enabled) return "未启用：" + sb;
+        return sb.toString();
     }
 
     private static void setEntryIcon(TextView icon, Context c, boolean on) {

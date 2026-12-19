@@ -1,11 +1,11 @@
 # 小布指令hook
 
-为 ColorOS「小布指令」的**自动指令**增加执行条件的 LSPosed 模块。  
-典型场景：自动指令在连上指定蓝牙耳机时打开汽水音乐，但在**打游戏（游戏在前台）时不想被切走**——现在可以给这条指令加「前台 App 黑名单：游戏」，条件不满足就静默跳过本次执行。
+为 ColorOS「小布指令」的**自动指令**增加执行条件、并支持**来电联系人过滤自动响铃**的 LSPosed 模块。  
+典型场景：自动指令在连上指定蓝牙耳机时打开汽水音乐，但在**打游戏（游戏在前台）时不想被切走**——现在可以给这条指令加「前台 App 黑名单：游戏」，条件不满足就静默跳过本次执行；也可以让「来电」触发的指令只对指定联系人生效，并在静音时自动切到响铃。
 
 > 适配版本：小布指令 **17.8.0**（ColorOS 17 / 一加 16 实测）  
 > 框架要求：LSPosed **API 102**（minApiVersion 101 / targetApiVersion 102）  
-> 当前版本：**v4.5**
+> 当前版本：**v4.6.3**
 
 **相关链接**
 
@@ -79,7 +79,8 @@
 
 **注意**
 
-- 新建自动指令时还没有指令 id，先保存一次指令，再重新进入编辑页即可看到条件卡片。
+- 新建自动指令的编辑页（尚未保存）里同样显示「执行条件」卡片，设置后点保存会自动绑定到新指令。
+- 来电自动响铃：在「如果」里点击「来电」触发项（行内带「点击设置联系人与来电范围」提示）即可设置；支持一次多选多位联系人，已选联系人显示蓝色勾选状态；不选联系人 = 全部来电；音量使用「就」里自带的铃声音量任务。
 - 条件跟随指令 id：删除指令后其条件不再生效，可在管理页「已配置的指令」中清除残留项。
 - 模块内写死了小布 17.8.0 的类名与资源 id；小布升级后若管理页提示「未适配此版本」，需要等待模块适配更新。
 - 应用内更新需要允许本应用「安装未知应用」，首次更新时会引导到系统设置页。
@@ -87,7 +88,7 @@
 ## 常见问题
 
 **Q：装上了，但编辑页没有出现「执行条件」卡片？**  
-确认 LSPosed 里作用域只勾选了小布指令，并在管理页点一次「重启小布指令」。如果是新建的指令，先保存再重新进入编辑页。
+确认 LSPosed 里作用域只勾选了小布指令，并在管理页点一次「重启小布指令」；检查模块是否为 v4.6.1 及以上（新建指令页面也有卡片）。
 
 **Q：设置「微信在前台不执行」没有生效？**  
 先确认该指令的条件卡片里「启用条件拦截」是打开的；再展开卡片下方「调试信息」，看「当前前台 App」是否能识别到微信。若前台 App 显示未知，可把兜底策略改为「拦截」观察。部分系统限制会导致前台探测失败，可在管理页查看运行日志反馈。
@@ -102,6 +103,20 @@
 当前仅适配 17.8.0。其它版本类名/资源 id 可能不同，需要重新适配，欢迎在酷安或 GitHub Issues 反馈版本号。
 
 ## 更新日志
+
+### v4.6.3
+- 「如果 → 来电」触发项下方增加「点击设置联系人与来电范围」提示；
+- 来电联系人支持系统通讯录一次多选，已选联系人以蓝色勾选状态展示，点击可取消勾选。
+
+### v4.6.2
+- 来电响铃改为点击「如果」里的来电触发项设置联系人 / 全部来电 / 未接来电，不再单独注入卡片；
+- 音量改用小布「就」里自带的铃声音量任务，模块只负责来电时切响铃并关闭免打扰、挂断后恢复。
+
+### v4.6.1
+- 修复新建（未保存）指令编辑页不注入卡片的问题，保存后自动绑定。
+
+### v4.6
+- 新增来电自动响铃（初版）。
 
 ### v4.5
 - 新增「使用说明与关于」：首次打开自动弹出三步上手指南，可随时从管理页查看；
@@ -135,21 +150,29 @@ export ANDROID_HOME=/path/to/android-sdk
 
 ```
 app/src/main/java/com/xiaobu/condition/
-  HookEntry.java         模块入口：保存 ClassLoader、注册各 hook、按条件过滤指令 id
-  EditPageInjector.java  编辑页注入的条件卡片与各类弹层（全部用 COUI 资源/配色）
-  ConditionStore.java    按指令 id 存取条件（小布进程内闭环读写）
-  Config.java            条件模型、JSON 序列化与判定逻辑
-  ForegroundApp.java     前台 App 多路探测
-  Coui.java              COUI 资源取值助手（带兜底）
-  Shell.java             管理页 root shell 读写助手（适配 CE/DE 数据目录）
-  Diag.java              运行时诊断日志
-  SettingsActivity.java  模块管理页：状态、更新、条件管理、使用说明与关于
-  UpdateManager.java     GitHub Releases 检查更新与 APK 下载
-  ApkProvider.java       给系统安装器提供 content:// 安装包
-  AppRestarter.java      打开 / 重启小布指令
+  HookEntry.java          模块入口：保存 ClassLoader、注册各 hook、按条件过滤指令 id
+  EditPageInjector.java   编辑页注入的条件卡片与各类弹层（含来电触发弹层 / 联系人选择 / 提示）
+  ConditionStore.java     按指令 id 存取条件（小布进程内闭环读写）
+  Config.java             条件模型、JSON 序列化与判定逻辑
+  CallRingConfig.java     来电配置模型（联系人名单、号码归一化与匹配）
+  CallRingStore.java      按指令 id 存取来电配置（xb_call_ring.json）
+  CallTriggerHelper.java  反射读写小布「来电」触发项的来电 / 未接来电选项
+  CallRingController.java 来电运行期：读号码、名单匹配、切响铃/关免打扰、挂断恢复
+  ForegroundApp.java      前台 App 多路探测
+  Coui.java               COUI 资源取值助手（带兜底）
+  Shell.java              管理页 root shell 读写助手（适配 CE/DE 数据目录）
+  Diag.java               运行时诊断日志
+  SettingsActivity.java   模块管理页：状态、更新、条件管理、使用说明与关于
+  UpdateManager.java      GitHub Releases 检查更新与 APK 下载
+  ApkProvider.java        给系统安装器提供 content:// 安装包
+  AppRestarter.java       打开 / 重启小布指令
 app/src/main/resources/META-INF/xposed/   LSPosed 入口与元数据
-docs/coolapk-post.md     酷安发布分享文案
+docs/coolapk-post.md      酷安发布分享文案
+docs/AI_HANDOFF.md        逆向信息、数据格式、实现细节与真机验证清单
+AGENTS.md                 给下一位开发者 / AI 的快速上手与改动地图
 ```
+
+> 开发 / 接手前请先读 [`AGENTS.md`](AGENTS.md) 与 [`docs/AI_HANDOFF.md`](docs/AI_HANDOFF.md)。
 
 ## 免责声明
 

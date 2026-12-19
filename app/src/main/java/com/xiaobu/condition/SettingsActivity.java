@@ -59,7 +59,7 @@ public class SettingsActivity extends Activity {
     private static final String PREF_FIRST_RUN = "xb_guide_shown";
 
     private final Handler main = new Handler(Looper.getMainLooper());
-    private TextView tvVersion, tvRoot, tvPid, tvModule, tvCount;
+    private TextView tvVersion, tvRoot, tvPid, tvModule, tvCount, tvCallRing;
     private TextView tvDiag;
     private LinearLayout condList;
     private String cachedCondJson;
@@ -124,6 +124,7 @@ public class SettingsActivity extends Activity {
         tvPid = addInfoRow(status, "小布进程", "读取中…");
         tvModule = addInfoRow(status, "模块加载（最近一次）", "读取中…");
         tvCount = addInfoRow(status, "已配置条件", "读取中…");
+        tvCallRing = addInfoRow(status, "来电响铃指令", "读取中…");
         root.addView(status);
 
         LinearLayout quick = new LinearLayout(this);
@@ -358,7 +359,8 @@ public class SettingsActivity extends Activity {
                 + "2. 回到本页点「重启小布指令」（或在系统里强行停止小布后重新打开）。\n\n"
                 + "3. 打开小布指令 → 编辑任意一条已有的自动指令 → 在「如果 / 就」下方找到「执行条件」，按需开启并选择 App、屏幕、锁屏、时间段或充电状态。\n\n"
                 + "• 每条指令的条件独立保存，互不影响；支持「复制 / 粘贴」套用到其它指令。\n"
-                + "• 新建的指令需先保存一次，重新进入编辑页后才会出现条件卡片。\n"
+                + "• 来电自动响铃：在指令的「如果」里点「来电」触发项（标题下有点击提示），可切到来电 / 未接来电；点「选择联系人」可多选联系人并显示勾选状态，不选 = 全部来电。音量用「就」里自带的铃声音量任务，来电时模块会自动切到响铃并关免打扰，挂断后恢复。\n"
+                + "• 新建指令（含未保存的新建页）同样有「执行条件」卡片，点保存后自动绑定到新指令。\n"
                 + "• 本页读取状态、导入导出条件需要 root；在编辑页内设置条件不需要 root。\n"
                 + "• 小布指令升级后若提示「未适配此版本」，请等待模块更新。\n\n"
                 + "项目地址：" + URL_GITHUB + "\n作者酷安：" + URL_COOLAPK;
@@ -422,6 +424,7 @@ public class SettingsActivity extends Activity {
             final String pidText = root ? runningPid() : null;
             final Shell.Read diagRead = Shell.read(Shell.DIAG_FILE);
             final Shell.Read condRead = Shell.read(Shell.COND_FILE);
+            final Shell.Read callRead = Shell.read(Shell.CALL_FILE);
             final String diag = diagRead.ok ? diagRead.content : null;
             cachedCondJson = condRead.ok ? condRead.content : null;
 
@@ -437,7 +440,9 @@ public class SettingsActivity extends Activity {
                         while (keys.hasNext()) {
                             String k = keys.next();
                             try {
-                                ids.add(Integer.parseInt(k));
+                                int cid = Integer.parseInt(k);
+                                if (cid <= 0) continue; // 新建未保存的临时配置，不展示
+                                ids.add(cid);
                                 cfgs.add(Config.parse(items.optJSONObject(k).toString()));
                             } catch (Throwable ignoredEx) {
                             }
@@ -497,6 +502,16 @@ public class SettingsActivity extends Activity {
                 } else {
                     tvCount.setText("读取失败：" + brief(condRead.error));
                     tvCount.setTextColor(C_ORANGE);
+                }
+                if (callRead.ok) {
+                    tvCallRing.setText(countItems(callRead.content) + " 条指令");
+                    tvCallRing.setTextColor(C_SUB);
+                } else if (callRead.error == null) {
+                    tvCallRing.setText("0 条指令（暂无数据文件）");
+                    tvCallRing.setTextColor(C_SUB);
+                } else {
+                    tvCallRing.setText("读取失败：" + brief(callRead.error));
+                    tvCallRing.setTextColor(C_ORANGE);
                 }
                 renderConds(ids, cfgs, condRead);
                 tvDiag.setText(diagTail);
@@ -674,6 +689,24 @@ public class SettingsActivity extends Activity {
         } catch (Throwable ignored) {
         }
         return null;
+    }
+
+    private static int countItems(String json) {
+        try {
+            JSONObject items = new JSONObject(json).optJSONObject("items");
+            if (items == null) return 0;
+            int n = 0;
+            Iterator<String> keys = items.keys();
+            while (keys.hasNext()) {
+                try {
+                    if (Integer.parseInt(keys.next()) > 0) n++;
+                } catch (Throwable ignored) {
+                }
+            }
+            return n;
+        } catch (Throwable t) {
+            return 0;
+        }
     }
 
     private static final class Boot {
