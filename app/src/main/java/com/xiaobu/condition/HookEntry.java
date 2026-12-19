@@ -1,7 +1,11 @@
 package com.xiaobu.condition;
 
 import android.app.Activity;
+import android.content.BroadcastReceiver;
 import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.PowerManager;
 import android.util.Log;
@@ -39,6 +43,7 @@ public class HookEntry extends XposedModule {
     private volatile CallRingStore callRingStore;
     private volatile WeChatRingStore weChatRingStore;
     private volatile ClassLoader appClassLoader;
+    private volatile BroadcastReceiver weChatEventReceiver;
 
     @Override
     public void onPackageReady(XposedModuleInterface.PackageReadyParam param) {
@@ -61,7 +66,7 @@ public class HookEntry extends XposedModule {
         weChatRingStore = new WeChatRingStore(currentAppContext());
         CallRingController.init(currentAppContext());
         Context bootCtx = currentAppContext();
-        Diag.log(bootCtx, "BOOT", "v5.1.4 pid=" + android.os.Process.myPid()
+        Diag.log(bootCtx, "BOOT", "v5.2.0 pid=" + android.os.Process.myPid()
                 + " proc=" + processName(bootCtx)
                 + " app=" + appVersion(bootCtx)
                 + " clsLoader=" + (appClassLoader != null));
@@ -74,6 +79,9 @@ public class HookEntry extends XposedModule {
         hookWeChatTrigger();
         hookDiagnostics();
         hookEditPage(appClassLoader);
+        WeChatConfigSync.push(bootCtx, weChatRingStore);
+        registerWeChatEventReceiver(bootCtx);
+
         // 宿主监听必须延后：onPackageReady 阶段 Application/DB 还没初始化完，
         // 直接触碰 wx5 / lw5 会让小布在启动时崩溃。这里只登记，10s 后再起线程。
         try {
@@ -620,6 +628,53 @@ public class HookEntry extends XposedModule {
                 }
             }, "xb-wx-reconcile").start();
         } catch (Throwable ignored) {
+        }
+    }
+
+    /** 接收模块 App（通知监听通道）转发来的微信来电事件，执行带自定义触发条件的自动指令。 */
+    private void registerWeChatEventReceiver(Context ctx) {
+        if (ctx == null || weChatEventReceiver != null) return;
+        try {
+            final Context app = ctx.getApplicationContext() != null
+                    ? ctx.getApplicationContext() : ctx;
+            BroadcastReceiver r = new BroadcastReceiver() {
+                @Override
+                public void onReceive(Context context, Intent intent) {
+                    try {
+                        if (intent == null
+                                || !WeChatTriggerBridge.ACTION.equals(intent.getAction())) return;
+                        if (!WeChatTriggerBridge.TOKEN.equals(
+                                intent.getStringExtra(WeChatTriggerBridge.EXTRA_TOKEN))) return;
+                        long ev = intent.getLongExtra(WeChatTriggerBridge.EXTRA_EVENT_ID, 0);
+                        if (ev <= 0) return;
+                        final Context c = context != null
+                                ? context.getApplicationContext() : app;
+                        java.io.File dir = c.getFilesDir();
+                        java.io.File marker = new java.io.File(dir, "xb_wechat_evt_" + ev);
+                        if (marker.exists()) return;
+                        try {
+                            if (!marker.createNewFile()) return;
+                        } catch (Throwable t) {
+                            return;
+                        }
+                        Diag.log(c, "WXTRIG", "收到微信来电事件 " + ev);
+                        new Thread(() -> WeChatTriggerHelper.dispatch(c, appClassLoader),
+                                "xb-wx-trigger").start();
+                    } catch (Throwable t) {
+                        Diag.log(app, "WXTRIG", "接收器异常: " + t);
+                    }
+                }
+            };
+            weChatEventReceiver = r;
+            IntentFilter f = new IntentFilter(WeChatTriggerBridge.ACTION);
+            if (Build.VERSION.SDK_INT >= 33) {
+                app.registerReceiver(r, f, Context.RECEIVER_EXPORTED);
+            } else {
+                app.registerReceiver(r, f);
+            }
+            Diag.log(app, "HOOK", "WXTRIG receiver OK");
+        } catch (Throwable t) {
+            Diag.log(ctx, "HOOK", "WXTRIG receiver FAIL " + t);
         }
     }
 

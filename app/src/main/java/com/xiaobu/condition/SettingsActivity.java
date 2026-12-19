@@ -62,6 +62,7 @@ public class SettingsActivity extends Activity {
     private final Handler main = new Handler(Looper.getMainLooper());
     private TextView tvVersion, tvRoot, tvPid, tvModule, tvCount, tvCallRing;
     private TextView tvDiag;
+    private TextView tvWxNotify;
     private LinearLayout condList;
     private String cachedCondJson;
 
@@ -78,6 +79,9 @@ public class SettingsActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        boolean wxNotify = WeChatCallMonitor.hasNotificationAccess(this);
+        WeChatCallMonitor.log(this, "管理页打开 通知使用权=" + wxNotify
+                + " 监听已连接=" + WeChatCallMonitor.isListenerConnected());
         ScrollView sv = new ScrollView(this);
         sv.setBackgroundColor(C_BG);
         sv.setFillViewport(true);
@@ -160,12 +164,20 @@ public class SettingsActivity extends Activity {
         root.addView(sectionTitle("微信语音/视频来电"));
         LinearLayout wechatCard = card();
         TextView wechatHint = new TextView(this);
-        wechatHint.setText("触发条件在小布自动指令的「如果」里添加「微信语音/视频来电」。监听、响铃、执行都在小布进程里完成（需要给小布 root）；本应用只接收小布发来的监听日志。");
+        wechatHint.setText("触发条件在小布自动指令的「如果」里添加「微信语音/视频来电」。本应用用「通知使用权」监听微信通知并负责响铃（不需要 root）；小布有 root 时宿主通道也会兜底，并执行这条自动指令的「就」任务。日志都写在本应用里。");
         wechatHint.setTextSize(12);
         wechatHint.setTextColor(C_SUB);
         wechatHint.setLineSpacing(dp(2), 1f);
         wechatHint.setPadding(0, dp(4), 0, dp(8));
         wechatCard.addView(wechatHint);
+        wechatCard.addView(line());
+        tvWxNotify = addInfoRow(wechatCard, "通知使用权",
+                WeChatCallMonitor.hasNotificationAccess(this) ? "已开启" : "未开启（必需）");
+        wechatCard.addView(line());
+        LinearLayout rowWxNotifySet = clickableRow("打开通知使用权",
+                "系统设置 → 通知使用权 → 小布指令hook", C_BLUE);
+        rowWxNotifySet.setOnClickListener(v -> openNotificationAccessSettings());
+        wechatCard.addView(rowWxNotifySet);
         wechatCard.addView(line());
         LinearLayout rowWxLog = clickableRow("查看微信监听日志",
                 "日志由小布进程转发到本应用", C_TEXT);
@@ -368,9 +380,46 @@ public class SettingsActivity extends Activity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        if (tvWxNotify != null) {
+            boolean n = WeChatCallMonitor.hasNotificationAccess(this);
+            tvWxNotify.setText(n ? "已开启" : "未开启（必需）");
+            tvWxNotify.setTextColor(n ? C_GREEN : C_ORANGE);
+        }
+    }
+
+    @Override
     protected void onDestroy() {
         if (downloading && downloadCancel != null) downloadCancel.set(true);
         super.onDestroy();
+    }
+
+    private void openNotificationAccessSettings() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            try {
+                Intent i = new Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS);
+                i.putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME,
+                        new android.content.ComponentName(this, WeChatCallService.class)
+                                .flattenToString());
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(i);
+                return;
+            } catch (Throwable ignored) {
+            }
+        }
+        openWeChatSetting(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS,
+                "无法打开通知使用权设置");
+    }
+
+    private void openWeChatSetting(String action, String errorMsg) {
+        try {
+            Intent i = new Intent(action);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+        } catch (Throwable t) {
+            Toast.makeText(this, errorMsg + "：" + t.getMessage(), Toast.LENGTH_LONG).show();
+        }
     }
 
     private void showWeChatLog() {
