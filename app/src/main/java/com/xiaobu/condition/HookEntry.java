@@ -525,6 +525,42 @@ public class HookEntry extends XposedModule {
                 }
             }
 
+            Class<?> bp1Cls = findClass("defpackage.bp1");
+            if (bp1Cls != null && triggerCls != null) {
+                Method setTrigger = findMethodExact(bp1Cls, "setShortcutTrigger",
+                        new Class<?>[]{triggerCls});
+                if (setTrigger != null) {
+                    hook(setTrigger).intercept(chain -> {
+                        try {
+                            WeChatTriggerHelper.ensureTriggerConfig(
+                                    appClassLoader, chain.getArgs().get(0));
+                        } catch (Throwable ignored) {
+                        }
+                        return chain.proceed();
+                    });
+                    Diag.log(currentAppContext(), "HOOK", "bp1.setShortcutTrigger OK");
+                }
+            }
+
+            Class<?> shortcutCheck = findClass(
+                    "com.coloros.shortcuts.framework.db.entity.Shortcut");
+            if (shortcutCheck != null) {
+                Method checkFinished = findMethodExact(shortcutCheck,
+                        "checkAutoShortcutConfigureFinished", new Class<?>[]{});
+                if (checkFinished != null) {
+                    hook(checkFinished).intercept(chain -> {
+                        try {
+                            WeChatTriggerHelper.ensureTriggerConfigs(
+                                    appClassLoader, chain.getThisObject());
+                        } catch (Throwable ignored) {
+                        }
+                        return chain.proceed();
+                    });
+                    Diag.log(currentAppContext(), "HOOK",
+                            "Shortcut.checkAutoShortcutConfigureFinished OK");
+                }
+            }
+
             Class<?> vs6 = findClass("defpackage.vs6");
             Class<?> shortcutCls = findClass(
                     "com.coloros.shortcuts.framework.db.entity.Shortcut");

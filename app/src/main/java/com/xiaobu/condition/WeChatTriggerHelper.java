@@ -138,6 +138,45 @@ final class WeChatTriggerHelper {
         return -1;
     }
 
+    static void ensureTriggerConfigs(ClassLoader cl, Object shortcut) {
+        try {
+            List<?> triggers = getTriggers(shortcut);
+            if (triggers == null) return;
+            for (Object t : triggers) {
+                if (isWeChatTriggerEntity(t) && getField(t, "configSettingValue") == null) {
+                    Object v = createListOptionsValue(cl);
+                    if (v != null) setField(t, "configSettingValue", v);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    static void ensureTriggerConfig(ClassLoader cl, Object trigger) {
+        try {
+            if (isWeChatTriggerEntity(trigger)
+                    && getField(trigger, "configSettingValue") == null) {
+                Object v = createListOptionsValue(cl);
+                if (v != null) setField(trigger, "configSettingValue", v);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static Object createListOptionsValue(ClassLoader cl) {
+        try {
+            Class<?> vCls = findClass(cl,
+                    "com.coloros.shortcuts.framework.db.entity.spec_config.ConfigSettingValue$ListOptionsValue");
+            if (vCls == null) return null;
+            Object v = vCls.getDeclaredConstructor().newInstance();
+            setField(v, "value", "wechat");
+            setField(v, "index", 0);
+            return v;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
     static boolean isWeChatTriggerEntity(Object trigger) {
         Object v = getField(trigger, "specId");
         return v instanceof Number && ((Number) v).intValue() == WECHAT_TRIGGER_ID;
