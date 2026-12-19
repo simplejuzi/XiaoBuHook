@@ -61,7 +61,7 @@ public class HookEntry extends XposedModule {
         weChatRingStore = new WeChatRingStore(currentAppContext());
         CallRingController.init(currentAppContext());
         Context bootCtx = currentAppContext();
-        Diag.log(bootCtx, "BOOT", "v5.1.2 pid=" + android.os.Process.myPid()
+        Diag.log(bootCtx, "BOOT", "v5.1.3 pid=" + android.os.Process.myPid()
                 + " proc=" + processName(bootCtx)
                 + " app=" + appVersion(bootCtx)
                 + " clsLoader=" + (appClassLoader != null));

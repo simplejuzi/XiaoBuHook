@@ -407,7 +407,7 @@ public class SettingsActivity extends Activity {
                 Shell.Read r = Shell.read(Shell.DIAG_FILE);
                 if (r.ok) xiaobu = r.content;
                 else xiaobuError = r.error == null
-                        ? "（小布日志不存在：检查 LSPosed 作用域并重启小布）"
+                        ? "（小布日志不存在：模块没被加载进小布。请在 LSPosed 里确认模块已启用、作用域勾选「小布指令」，再点本页「重启小布指令」）"
                         : r.error;
             } catch (Throwable t) {
                 xiaobuError = "读取失败：" + t;
@@ -419,10 +419,36 @@ public class SettingsActivity extends Activity {
             } catch (Throwable t) {
                 time = "";
             }
+            StringBuilder env = new StringBuilder();
+            try {
+                boolean root = Shell.hasRoot();
+                env.append("root: ").append(root ? "可用" : "不可用").append('\n');
+                Shell.Result pid = Shell.exec("su", "-c", "pidof com.coloros.shortcuts");
+                env.append("小布进程: ")
+                        .append(pid.ok ? (pid.out == null || pid.out.trim().isEmpty()
+                                ? "未运行" : pid.out.trim()) : "查询失败")
+                        .append('\n');
+                for (String dir : new String[]{
+                        "/data/user/0/com.coloros.shortcuts/files",
+                        "/data/user_de/0/com.coloros.shortcuts/files"}) {
+                    Shell.Result ls = Shell.exec("su", "-c",
+                            "ls -l '" + dir + "' 2>&1 | head -20");
+                    env.append(dir).append(":\n")
+                            .append(ls.out == null ? "" : ls.out.trim()).append('\n');
+                }
+                Shell.Result ver = Shell.exec("su", "-c",
+                        "dumpsys package com.coloros.shortcuts | grep -m1 versionName");
+                env.append("小布版本: ")
+                        .append(ver.out == null ? "" : ver.out.trim()).append('\n');
+            } catch (Throwable t) {
+                env.append("自检失败: ").append(t).append('\n');
+            }
             StringBuilder sb = new StringBuilder();
             sb.append("小布指令hook 日志\n");
             sb.append("版本: ").append(UpdateManager.currentVersion(this)).append('\n');
             sb.append("时间: ").append(time).append('\n');
+            sb.append("\n=== 自检 ===\n");
+            sb.append(env).append('\n');
             sb.append("\n=== 微信监听日志（由小布转发到模块 App） ===\n");
             sb.append(wechat == null || wechat.trim().isEmpty() ? "（空）" : wechat).append('\n');
             sb.append("\n=== 模块 App 运行日志 ===\n");
