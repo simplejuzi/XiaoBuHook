@@ -467,16 +467,38 @@ public final class EditPageInjector {
         final TextView diagBody = new TextView(c);
         diagBody.setTextSize(12);
         diagBody.setTextColor(Coui.textTertiary(c));
+        diagBody.setTextIsSelectable(true);
         diagBody.setPadding(Coui.dp(c, 4), Coui.dp(c, 4), Coui.dp(c, 4), 0);
         diagBody.setVisibility(View.GONE);
         final boolean[] diagOpen = {false};
+        final TextView copyDiag = new TextView(c);
+        copyDiag.setText("复制日志");
+        copyDiag.setTextSize(12);
+        copyDiag.setTextColor(Coui.blue(c));
+        copyDiag.setPadding(Coui.dp(c, 4), Coui.dp(c, 0), Coui.dp(c, 4), Coui.dp(c, 4));
+        copyDiag.setVisibility(View.GONE);
         diagToggle.setOnClickListener(v -> {
             diagOpen[0] = !diagOpen[0];
             diagBody.setVisibility(diagOpen[0] ? View.VISIBLE : View.GONE);
+            copyDiag.setVisibility(diagOpen[0] ? View.VISIBLE : View.GONE);
             diagToggle.setText(diagOpen[0] ? "调试信息  ▾" : "调试信息  ▸");
             if (diagOpen[0]) refreshDiag(c, diagBody, store);
         });
         body.addView(diagToggle);
+        copyDiag.setOnClickListener(v -> {
+            try {
+                android.content.ClipboardManager cm = (android.content.ClipboardManager)
+                        c.getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm != null) {
+                    cm.setPrimaryClip(android.content.ClipData.newPlainText(
+                            "xiaobu_diag", diagBody.getText()));
+                }
+                Toast.makeText(c, "日志已复制，可粘贴发给开发者", Toast.LENGTH_SHORT).show();
+            } catch (Throwable t) {
+                Toast.makeText(c, "复制失败：" + t, Toast.LENGTH_SHORT).show();
+            }
+        });
+        body.addView(copyDiag);
         body.addView(diagBody);
 
         // 底部按钮
@@ -1767,6 +1789,7 @@ public final class EditPageInjector {
         tv.setText("读取中…");
         final String last = readLastCheck(store);
         final String trace = Diag.readTail(c, 900);
+        final String wxTrace = Diag.readTail(c, HostWeChatMonitor.LOG_FILE, 1200);
         final ClassLoader cl = c.getClassLoader();
         new Thread(() -> {
             String cur;
@@ -1780,7 +1803,8 @@ public final class EditPageInjector {
             final String text = "当前前台：" + cur
                     + "\n当前电量：" + (batteryPct < 0 ? "读取失败" : batteryPct + "%")
                     + "\n最近判定：" + (last == null ? "（还没执行过带条件的指令）" : last)
-                    + "\n运行日志：\n" + (trace == null ? "（空）" : trace);
+                    + "\n运行日志：\n" + (trace == null ? "（空）" : trace)
+                    + "\n微信监听日志：\n" + (wxTrace == null ? "（空）" : wxTrace);
             tv.post(() -> tv.setText(text));
         }, "xb-probe").start();
     }

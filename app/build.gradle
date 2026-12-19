@@ -10,8 +10,8 @@ android {
         applicationId 'com.xiaobu.condition'
         minSdk 28
         targetSdk 35
-        versionCode 21
-        versionName '5.0.4'
+        versionCode 23
+        versionName '5.1.0'
     }
 
     buildTypes {

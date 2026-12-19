@@ -76,8 +76,8 @@
 ```
 
 - 不是用户直接编辑的开关；`wx5.a0(Shortcut)` 保存时根据快捷方式是否含 specId=19999 的触发条件更新（`HookEntry.hookShortcutSave`），`WeChatTriggerHelper.reconcile` 在进程启动后全量校正。
-- 通过 `WeChatConfigSync` 广播把「是否存在 id>0 且 enabled 的项」同步到模块 App 的 SharedPreferences `xb_wechat/any_enabled`；通知监听只认这个全局布尔值。
-- 管理页可用 root 读该文件统计带微信触发条件的指令数。
+- 小布主进程的 `HostWeChatMonitor` 每轮读取该文件，只有 `id>0 && enabled` 时才轮询通知；模块 App 不再接收该状态。
+- 管理页不再展示微信触发数量；在自动指令编辑页「调试信息」里看 `xb_wechat_diag.txt`。
 
 - `contacts` 为空 = 全部来电。
 - `enabled` / `restore` / `ringPct` / `mediaPct` 是 v4.6 及以前的兼容字段，现在弹层不再改音量/开关，仅 `restore` 默认 `true` 仍被 `CallRingController` 使用；`contacts` 是现在唯一核心数据。
@@ -201,62 +201,43 @@
 
 ---
 
-### 3.3 微信语音 / 视频来电响铃（v5.0：作为自动指令「如果」触发条件）
+### 3.3 微信语音 / 视频来电响铃（v5.1.0：全部在小布进程，root 读通知）
 
-**架构**：不 hook 微信、不把微信加入 LSPosed 作用域。模块 App 进程新增 `WeChatCallService`（`NotificationListenerService`），用户授予通知使用权后由系统绑定；`WeChatCallMonitor` 负责识别、响铃、提音量与恢复。代码不在小布进程里跑，和 `CallRingController` 的状态互不共享。
+**架构**：小布指令 manifest 里没有 `NotificationListenerService`，LSPosed 也不能给宿主增加 manifest 组件，所以模块 App 不再声明/运行通知监听服务。模块 App 现在只负责 Hook 注入、条件 UI、管理页和更新；微信来电的监听、响铃、执行全部在小布进程里完成。
 
-**自动指令「如果」触发条件（v5.0）**：
-- `WeChatTriggerHelper.getCustomSpec` 用反射造一个 `TriggerSpec`：`id=19999`、`resourceId=19999`、名称「微信语音/视频来电」、图标/分类/排序复制原生「来电」触发（specId=10015），`viewType=0`（选完直接加入，不弹原生配置页）。
+- 小布主进程 `HookEntry.onPackageReady` 启动 `HostWeChatMonitor`（只在 `processName == com.coloros.shortcuts` 时启动）。
+- `HostWeChatMonitor` 只有 `WeChatRingStore` 里存在 `id>0 && enabled` 的触发时才每 2s 轮询一次；没有触发条件就每 3s 检查 store，不跑 root 命令。
+- 轮询命令（root）：`dumpsys notification --noredact | awk ...`，只输出 `com.tencent.mm` 的 `NotificationRecord` 块；避免 512KB 上限和全量输出。
+- 识别：块内包含 **`视频通话`、`语音通话`、`视频电话`、`语音电话`** 即判为来电；排除 `未接来电/未接听/已取消/已结束/已拒绝/通话结束/已挂断/对方拒绝/group summary`。
+- 命中后 `HostWeChatMonitor.apply`：
+  - 记录 `AudioManager.getRingerMode()`、`settings get global zen_mode`、`settings get global alert_slider_mode`（不记录音量）；
+  - 如果当前音频模式是 `MODE_RINGTONE` / `MODE_IN_CALL`，跳过；
+  - root：`settings put global zen_mode 0`、`cmd audio set-ringer-mode 2`、`settings put global alert_slider_mode 3`；
+  - 用 root `cmd audio set-stream-volume 2 <target>` / `3 <target>` 把铃声/媒体提到最大音量至少 30%（只升不降）；失败时尝试 `cmd media_session volume` 与 `AudioManager.setStreamVolume`；
+  - 在主线程调用 `WeChatTriggerHelper.dispatch(ctx, cl)`，通过 `wx5.j.c().G()` 找带 19999 触发的自动指令，反射调用 `lw5.j.B(ids, "wechat_call", false)` 执行它们的「就」任务。
+- 结束后恢复 `ringerMode`、`zen_mode`、`alert_slider_mode`，**按用户要求音量不恢复**；如果 store 被清空，也会恢复并停止轮询。
+- 日志写小布私有目录 `xb_wechat_diag.txt`；自动指令编辑页「调试信息」展开后会显示 `WXHOST` 日志（含微信通知块/命中/root 命令失败），并提供「复制日志」按钮。
+- 需要给小布指令 root 权限；不需要模块 App 的通知使用权、勿扰权限，也不需要把微信加入 LSPosed 作用域。
+
+**自动指令「如果」触发条件**（v5.0 起）：
+- `WeChatTriggerHelper.getCustomSpec` 用反射造 `TriggerSpec`：`id=19999`、`resourceId=19999`、名称「微信语音/视频来电」、图标/分类/排序复制原生「来电」触发（specId=10015），`viewType=0`（选完直接加入，不弹原生配置页）。
 - `HookEntry.hookWeChatTrigger` 注入：
-  - `lt6.L()`（触发条件选择器数据源）返回列表里插入自定义 spec（紧跟 10015）；
-  - `lt6.p(int)` 对 19999 返回自定义 spec（快捷方式加载触发项时补 spec）；
-  - `vs6.a(Shortcut)` 在生成小布原生 Metis 规则前临时移除 19999 触发，生成完恢复；原生引擎不认识这个 specId，不能让它参与规则组合；
-  - `ShortcutTrigger.getParamIsValid()` 对自定义触发返回 true（避免保存校验拦截）；
-  - `ShortcutTrigger.getComponentDesc()` 返回「微信语音/视频来电时执行」。
-- 选择器选中后，`viewType=0` 走 `zw0.B → R(wx0) → ss6.h(null)` 发 EventBus，`bp1.setShortcutTrigger` 把触发项加入当前自动指令的「如果」。
-- 保存时 `HookEntry.hookShortcutSave`（`wx5.a0(Shortcut)`）检查快捷方式是否带 19999，更新 `xb_wechat_ring.json`（`WeChatRingStore`）并通过 `WeChatConfigSync` 广播告诉模块 App「有没有已保存指令带这个触发」；`WeChatTriggerHelper.reconcile` 在进程启动 6s 后全量校正一次。
-- 管理页只显示该派生数量（root 读 `xb_wechat_ring.json`）、通知使用权/勿扰权限和微信监听日志，不再提供编辑页卡片或全局开关。
+  - `lt6.L()`：触发条件选择器数据源里插入自定义 spec（紧跟 10015）；
+  - `lt6.p(int)`：19999 返回自定义 spec；
+  - `vs6.a(Shortcut)`：生成小布原生 Metis 规则前临时移除 19999 触发，生成完恢复；原生引擎不认识这个 specId；
+  - `ShortcutTrigger.getParamIsValid()`：自定义触发返回 true；
+  - `ShortcutTrigger.getComponentDesc()`：返回「微信语音/视频来电时执行」；
+  - `bp1.setShortcutTrigger` / `Shortcut.checkAutoShortcutConfigureFinished`：确保 `configSettingValue` 非空（v5.0.1 修复完成按钮灰色）。
+- 保存时 `HookEntry.hookShortcutSave`（`wx5.a0(Shortcut)`）检查快捷方式是否带 19999，写 `xb_wechat_ring.json`（`WeChatRingStore`）；`WeChatTriggerHelper.reconcile` 启动 6s 后全量校正一次。**不再有模块 App 广播同步**。
+- 管理页不再显示微信开关/通知使用权/微信日志；这些都在小布编辑页。
 
-**微信来电时的执行**：
-- `WeChatCallMonitor.onCall` 第一次命中时调用 `WeChatTriggerBridge.fire` 向 `com.coloros.shortcuts` 发 `com.xiaobu.condition.WECHAT_CALL_EVENT` 广播（带 token + 事件 id）。
-- 小布进程 `HookEntry.registerWeChatTriggerReceiver` 动态注册接收器，用 `xb_wechat_evt_<id>` 标记文件跨进程去重，然后新线程调用 `WeChatTriggerHelper.dispatch`。
-- `dispatch` 通过 `wx5.j.c().G()` 取全部快捷方式，筛出带 19999 触发的 id，反射调用 `lw5.j.B(ids, "wechat_call", false)` 执行这些自动指令的「就」任务；模块 App 那边同时完成切响铃/提音量/结束恢复。
-- 提醒：触发项本身不进小布原生规则引擎，所以原生「立即执行/定时」不会因为它触发；只有微信来电通知监听会触发。
-
-**v5.0.1 修复**：`ShortcutTrigger.configSettingValue` 为空会被 `Shortcut.checkAutoShortcutConfigureFinished()` 判为未配置，导致完成按钮灰色。现在 `ensureTriggerConfig(trigger)` 补一个 `ConfigSettingValue.ListOptionsValue(value="wechat")`，并在 `bp1.setShortcutTrigger`、`Shortcut.checkAutoShortcutConfigureFinished` 两个 hook 里补齐；`getComponentDesc` 仍显示自定义文案，`vs6.a` 仍过滤该触发不进规则引擎。
-
-**识别**（`WeChatCallMonitor.isWeChatCall`）：v5.0.2 起把 `视频通话 / 语音通话 / 视频电话 / 语音电话` 作为强关键字，命中即判为来电（不再要求 ongoing/high，也不受 message category 限制）；同时读取 `EXTRA_TEXT_LINES`，日志记录 `call` 与 `enabled`。
-
-**原识别**（`WeChatCallMonitor.isWeChatCall`）：
-- 只看 `com.tencent.mm` 的通知；
-- 强信号：`Notification.category == CATEGORY_CALL`、`fullScreenIntent != null`、channel 含 `voip/call/voice/video/ring/wx_call/wechat_call`；
-- 弱信号：文案含 `视频通话/语音通话/视频聊天/语音聊天/视频来电/语音来电/微信电话/邀请你`，且通知是 ongoing 或 high priority；`邀请你 + 视频/语音` 直接命中；
-- 排除：`未接来电/未接听/已取消/已结束/已拒绝/通话结束/已挂断/正在呼叫/等待对方/等待接听/正在接通/对方忙/对方拒绝/通话中` 以及 group summary。
-- 微信版本/ColorOS 的通知字段可能不同；`onPosted` 会把每个微信通知的 key、channel、category、flags、full/ title/text/big/extras 键名写入 `xb_wechat_diag.txt`（模块 App 私有目录），管理页「查看微信监听日志」可看，用于后续收紧/放宽规则。
-
-**响铃**（`apply`，在单线程 worker 上执行）：
-- 记录 snapshot：`ringerMode`、`zenFilter`、`alert_slider_mode`（**不记录音量**）；
-- 若当前 `AudioManager.getMode()` 是 `MODE_RINGTONE` 或 `MODE_IN_CALL`，认为是系统通话，跳过；
-- `NotificationManager.setInterruptionFilter(INTERRUPTION_FILTER_ALL)`（需要勿扰权限）、`AudioManager.setRingerMode(NORMAL)`；
-- `alert_slider_mode != 3` 时用 root `settings put global alert_slider_mode 3` 兜底；
-- 将 `STREAM_RING` / `STREAM_MUSIC` 提到设备最大音量的至少 30%（只升不降）。
-
-**恢复**（`restore`）：
-- 通知被移除、更新为“通话中/未接”、或超过 120s 超时 → 恢复 `ringerMode`、`zenFilter`、`alert_slider_mode`；
-- **按用户要求不恢复 `STREAM_RING` / `STREAM_MUSIC` 音量**；
-- 如果恢复时正处在系统通话（`MODE_RINGTONE/IN_CALL`），最多延后 24 次（每次 5s）再恢复；
-- 多次微信通知用 `onCall`/`scheduleRestore` 去重，避免重复触发。
-
-**权限**：模块 App 需在系统「通知使用权」里启用；`setInterruptionFilter` 需要「勿扰模式访问权限」（无 root 时用户手动授予），root 仅用于 `alert_slider_mode` 兜底。Manifest 声明了 `MODIFY_AUDIO_SETTINGS`、`ACCESS_NOTIFICATION_POLICY`，服务用 `BIND_NOTIFICATION_LISTENER_SERVICE` 保护。
-
-**日志**：`/data/data/com.xiaobu.condition/files/xb_wechat_diag.txt`（模块 App 私有，非小布目录），管理页直接读；小布的运行日志 `xb_diag.txt` 不记录微信。自动指令开关在小布编辑页的「微信语音/视频来电」卡片；管理页只负责权限状态、已开启指令数和日志入口。
+**v5.0.1 修复**：`ShortcutTrigger.configSettingValue` 为空会被 `Shortcut.checkAutoShortcutConfigureFinished()` 判为未配置，导致完成按钮灰色。现在补一个 `ConfigSettingValue.ListOptionsValue(value="wechat")`；`getComponentDesc` 仍显示自定义文案，`vs6.a` 仍过滤该触发。
 
 ---
 
 ## 4. 管理页（`SettingsActivity`）
 
 - 状态卡：小布版本与适配检查、root、小布进程 pid、模块加载记录、已配置条件数、**来电响铃指令数**（读 `Shell.CALL_FILE`，统计 `id>0` 的项）。
-- 微信来电区：自动指令开启数（读 `Shell.WECHAT_FILE`，统计 `id>0` 且 `enabled=true`）、通知使用权 / 勿扰权限状态、权限设置入口、微信监听日志。
 - 快捷操作：刷新状态、打开小布指令、重启小布（`AppRestarter`）、复制项目链接、打开酷安主页 / GitHub / Releases。
 - 已配置的指令列表（过滤 id≤0 临时槽）。
 - 备份恢复：导出/导入条件 JSON（剪贴板）。
@@ -274,7 +255,7 @@
   - `module.prop`：`name`、`description`、`minApiVersion=101`、`targetApiVersion=102`、`staticScope=true`
   - `java_init.list`：`com.xiaobu.condition.HookEntry`
   - `scope.list`：`com.coloros.shortcuts`
-- 版本号：`app/build.gradle` 的 `versionCode` / `versionName`；当前 v5.0.4（21）。
+- 版本号：`app/build.gradle` 的 `versionCode` / `versionName`；当前 v5.1.0（23）。
 - 发版步骤：
   1. 改版本号 + 更新 `module.prop` description（如功能变化）+ README 更新日志 + `docs/coolapk-post.md`；
   2. `./gradlew assembleDebug`，把 APK 重命名并上传到 GitHub Releases（tag `vX.Y.Z`，asset 必须包含 `.apk`，`UpdateManager` 才能匹配下载）；
@@ -287,14 +268,14 @@
 
 ### 6.1 日志位置
 
-- 小布私有目录 `files/xb_diag.txt`（管理页「运行日志」可看）：关键字 `BOOT` / `HOOK` / `HIT` / `CALL`。
-- 模块 App 私有目录 `files/xb_wechat_diag.txt`（管理页「查看微信监听日志」）：微信通知字段与响铃/恢复记录，关键字 `WECHAT`。
+- 小布私有目录 `files/xb_diag.txt`（管理页「运行日志」/ 编辑页调试信息）：关键字 `BOOT` / `HOOK` / `HIT` / `CALL` / `WXTRIG`。
+- 小布私有目录 `files/xb_wechat_diag.txt`（自动指令编辑页「调试信息」）：微信通知块、命中/恢复、root 命令失败，关键字 `WXHOST`。
 - logcat：`adb logcat -s XiaoBuCondition`（TAG = `Config.TAG`）。
 - 管理页日志/状态需要 root；编辑页内的条件判定摘要写在 `xb_last_check.txt`，在条件弹层「调试信息」里。
 
 ### 6.2 预期日志
 
-- 启动：`BOOT v5.0.4 pid=.. proc=.. app=17.8.0 ...`，`HOOK e16.a OK / lw5.B OK / tr.i OK / wx5.a0 OK / edit.b(call) OK` 等；
+- 启动：`BOOT v5.1.0 pid=.. proc=.. app=17.8.0 ...`，`HOOK e16.a OK / lw5.B OK / tr.i OK / wx5.a0 OK / edit.b(call) OK` 等；
 - 编辑页打开：`COUI 条件卡片注入 OK, #id new=...`；
 - 点击来电：`HOOK edit.b(call) OK`，弹层打开；
 - 勾选联系人：`来电联系人保存 #id contacts=N ok=true`；
@@ -303,18 +284,18 @@
 - 名单未命中：`CALL 来电 #id 号码=... 不在名单(N人) → 跳过本次指令`；
 - 挂断：`CALL 通话结束：已恢复 ringer=...`。
 
-### 6.3 v5.0.4 / v4.8 微信来电验证点（截至 2026-12-19 未验证）
+### 6.3 v5.1.0 / v4.8 微信来电验证点（截至 2026-12-19 未验证）
 
 1. 「如果」触发条件选择器里是否出现「微信语音/视频来电」（分类应在「通话」附近）；选择后是否直接出现在自动指令的「如果」列表，保存、退出重进仍在；
-2. 添加后右上角「完成」按钮是否可用、能保存；保存后模块 App 是否收到广播，管理页「自动指令开启数」是否与 `xb_wechat_ring.json` 一致；通知使用权是否已开启；
-3. 打一次微信语音、一次微信视频，`xb_wechat_diag.txt` 是否出现 `com.tencent.mm` 通知且 `call=true`、`enabled=true`；如果 `call=false` 看 title/text 是否含「视频通话 / 语音通话」；如果 `enabled=false` 看是否有「收到配置同步 any_enabled=true」；`xb_diag.txt` 是否出现 `WXTRIG` 事件与执行指令 id；
-4. 真实微信语音/视频来电是否被 `isWeChatCall` 识别（看日志 `call=true`）；普通微信消息、群消息、未接来电、通话中是否 `call=false`；
+2. 添加后右上角「完成」按钮是否可用、能保存；保存后 `xb_wechat_ring.json` 是否有对应 id，小布是否已授予 root；
+3. 打一次微信语音、一次微信视频，小布编辑页「调试信息」里的 `xb_wechat_diag.txt` 是否出现 `宿主微信监听线程启动`、`微信通知块`、`命中微信来电`；`xb_diag.txt` 是否出现 `WXTRIG` 执行指令 id；如果只有 `dumpsys notification 失败` 或 `root 命令失败`，检查小布 root 授权；
+4. 真实微信语音/视频来电是否被 `HostWeChatMonitor.isWeChatCall` 识别（看 `微信通知块`/`命中微信来电`）；普通微信消息、群消息、未接来电是否不误触发；
 5. 静音 / 振动 / 锁屏 / 后台时，命中后是否切到响铃、免打扰是否关闭、铃声/媒体音量是否升到至少 30%；
 6. 微信铃声是否真的响（若微信自身铃声不跟随系统响铃模式，需要再考虑模块侧播放提示音兜底）；
 7. 接听 / 拒接 / 未接 / 对方取消后，通知移除或超时是否恢复原响铃模式/勿扰；音量应保持提高后的值不恢复；
 8. 系统通话（蜂窝来电/通话中）期间是否跳过，不覆盖现有来电功能；
 9. 多次微信通知/重复更新是否只触发一次，不反复切换；
-10. 重启手机、ColorOS 后台限制下服务是否还能收到通知。
+10. 重启手机、ColorOS 后台限制下小布主进程是否还活着、root 轮询是否还能检测；如果小布进程被杀，需要重新打开小布/重启模块。
 
 ### 6.4 v4.7 电量条件验证点（截至 2026-12-19 未验证）
 

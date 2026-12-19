@@ -326,7 +326,6 @@ final class WeChatTriggerHelper {
                 store.put(id, cfg);
             }
             store.save();
-            WeChatConfigSync.push(ctx, store);
             Diag.log(ctx, "WXTRIG", "reconcile 微信触发指令=" + keep);
         } catch (Throwable t) {
             Diag.log(ctx, "WXTRIG", "reconcile 异常: " + t);

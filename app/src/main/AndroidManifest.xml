@@ -6,10 +6,6 @@
     <!-- 应用内检查更新 / 下载 GitHub Release 上的 APK -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
-    <!-- 微信语音/视频来电时切换响铃与音量 -->
-    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
-    <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
-
     <!-- Android 11+ 包可见性：允许查询/拉起小布指令 -->
     <queries>
         <package android:name="com.coloros.shortcuts" />
@@ -21,7 +17,7 @@
         android:value="true" />
     <meta-data
         android:name="xposeddescription"
-        android:value="小布指令自动指令条件拦截（前台App/屏幕/锁屏/时间段/充电/电量）+ 「如果」触发条件支持微信语音/视频来电自动响铃。" />
+        android:value="小布指令自动指令条件拦截（前台App/屏幕/锁屏/时间段/充电/电量）+ 「如果」触发条件支持微信语音/视频来电自动响铃（小布进程 root 监听）。" />
     <meta-data
         android:name="xposedminversion"
         android:value="82" />
@@ -47,26 +43,6 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-
-        <!-- 自动指令编辑页 → 模块 App 的微信来电开关同步 -->
-        <receiver
-            android:name=".WeChatConfigReceiver"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="com.xiaobu.condition.WECHAT_CONFIG" />
-            </intent-filter>
-        </receiver>
-
-        <!-- 微信语音/视频来电监听（系统通知使用权） -->
-        <service
-            android:name=".WeChatCallService"
-            android:label="微信语音/视频来电监听"
-            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="android.service.notification.NotificationListenerService" />
-            </intent-filter>
-        </service>
 
         <!-- 仅用于把下载好的更新包以 content:// 共享给系统安装器 -->
         <provider

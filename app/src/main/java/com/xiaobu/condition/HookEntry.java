@@ -1,11 +1,7 @@
 package com.xiaobu.condition;
 
 import android.app.Activity;
-import android.content.BroadcastReceiver;
 import android.content.Context;
-import android.content.Intent;
-import android.content.IntentFilter;
-import android.os.Build;
 import android.os.Bundle;
 import android.os.PowerManager;
 import android.util.Log;
@@ -43,7 +39,6 @@ public class HookEntry extends XposedModule {
     private volatile CallRingStore callRingStore;
     private volatile WeChatRingStore weChatRingStore;
     private volatile ClassLoader appClassLoader;
-    private volatile BroadcastReceiver weChatTriggerReceiver;
 
     @Override
     public void onPackageReady(XposedModuleInterface.PackageReadyParam param) {
@@ -55,10 +50,9 @@ public class HookEntry extends XposedModule {
         store = new ConditionStore(currentAppContext());
         callRingStore = new CallRingStore(currentAppContext());
         weChatRingStore = new WeChatRingStore(currentAppContext());
-        WeChatConfigSync.push(currentAppContext(), weChatRingStore);
         CallRingController.init(currentAppContext());
         Context bootCtx = currentAppContext();
-        Diag.log(bootCtx, "BOOT", "v5.0.4 pid=" + android.os.Process.myPid()
+        Diag.log(bootCtx, "BOOT", "v5.1.0 pid=" + android.os.Process.myPid()
                 + " proc=" + processName(bootCtx)
                 + " app=" + appVersion(bootCtx)
                 + " clsLoader=" + (appClassLoader != null));
@@ -71,8 +65,10 @@ public class HookEntry extends XposedModule {
         hookWeChatTrigger();
         hookDiagnostics();
         hookEditPage(appClassLoader);
-        registerWeChatTriggerReceiver(bootCtx);
-        scheduleWeChatTriggerReconcile(bootCtx);
+        if (TARGET_PKG.equals(processName(bootCtx))) {
+            scheduleWeChatTriggerReconcile(bootCtx);
+            HostWeChatMonitor.start(bootCtx, appClassLoader, weChatRingStore);
+        }
 
         // 把各入口类/方法是否存在也记一笔（真机排查用）
         Diag.log(bootCtx, "BOOT", "classes: e16=" + (findClass("defpackage.e16") != null)
@@ -355,8 +351,7 @@ public class HookEntry extends XposedModule {
                             weChatRingStore.remove(id);
                         }
                         weChatRingStore.save();
-                        WeChatConfigSync.push(currentAppContext(), weChatRingStore);
-                        Diag.log(currentAppContext(), "WXTRIG",
+                                        Diag.log(currentAppContext(), "WXTRIG",
                                 "保存指令 #" + id + " 微信触发=" + has);
                     }
                 } catch (Throwable t) {
@@ -424,7 +419,6 @@ public class HookEntry extends XposedModule {
                 weChatRingStore.put(newId, cfg);
                 weChatRingStore.remove(0);
                 boolean ok = weChatRingStore.save();
-                WeChatConfigSync.push(ctx, weChatRingStore);
                 Log.i(Config.TAG, "新建指令 #" + newId + " 绑定微信来电响铃 ok=" + ok);
                 Diag.log(ctx, "MIGRATE", "微信来电响铃 #0 -> #" + newId + " ok=" + ok);
             }
@@ -595,67 +589,6 @@ public class HookEntry extends XposedModule {
             }
         } catch (Throwable t) {
             Diag.log(currentAppContext(), "HOOK", "WXTRIG hook FAIL " + t);
-        }
-    }
-
-    private void registerWeChatTriggerReceiver(Context ctx) {
-        if (ctx == null || weChatTriggerReceiver != null) return;
-        try {
-            final Context app = ctx.getApplicationContext() != null
-                    ? ctx.getApplicationContext() : ctx;
-            BroadcastReceiver r = new BroadcastReceiver() {
-                @Override
-                public void onReceive(Context context, Intent intent) {
-                    try {
-                        if (intent == null
-                                || !WeChatTriggerBridge.ACTION.equals(intent.getAction())) return;
-                        if (!WeChatTriggerBridge.TOKEN.equals(
-                                intent.getStringExtra(WeChatTriggerBridge.EXTRA_TOKEN))) return;
-                        long ev = intent.getLongExtra(WeChatTriggerBridge.EXTRA_EVENT_ID, 0);
-                        if (ev <= 0) return;
-                        final Context c = context != null
-                                ? context.getApplicationContext() : app;
-                        if (!WeChatTriggerHelper.canDispatch(appClassLoader)) return;
-                        java.io.File dir = c.getFilesDir();
-                        java.io.File marker = new java.io.File(dir, "xb_wechat_evt_" + ev);
-                        if (marker.exists()) return;
-                        try {
-                            if (!marker.createNewFile()) return;
-                        } catch (Throwable t) {
-                            return;
-                        }
-                        try {
-                            java.io.File[] fs = dir.listFiles();
-                            if (fs != null) {
-                                for (java.io.File f : fs) {
-                                    String n = f.getName();
-                                    if (n.startsWith("xb_wechat_evt_")
-                                            && !n.equals(marker.getName())) {
-                                        //noinspection ResultOfMethodCallIgnored
-                                        f.delete();
-                                    }
-                                }
-                            }
-                        } catch (Throwable ignored) {
-                        }
-                        Diag.log(c, "WXTRIG", "收到微信来电事件 " + ev);
-                        new Thread(() -> WeChatTriggerHelper.dispatch(c, appClassLoader),
-                                "xb-wx-trigger").start();
-                    } catch (Throwable t) {
-                        Diag.log(app, "WXTRIG", "接收器异常: " + t);
-                    }
-                }
-            };
-            weChatTriggerReceiver = r;
-            IntentFilter f = new IntentFilter(WeChatTriggerBridge.ACTION);
-            if (Build.VERSION.SDK_INT >= 33) {
-                app.registerReceiver(r, f, Context.RECEIVER_EXPORTED);
-            } else {
-                app.registerReceiver(r, f);
-            }
-            Diag.log(app, "HOOK", "WXTRIG receiver OK");
-        } catch (Throwable t) {
-            Diag.log(ctx, "HOOK", "WXTRIG receiver FAIL " + t);
         }
     }
 
