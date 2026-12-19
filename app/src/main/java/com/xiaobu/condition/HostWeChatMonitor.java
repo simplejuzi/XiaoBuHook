@@ -58,12 +58,19 @@ final class HostWeChatMonitor {
         }
         final Context app = ctx.getApplicationContext() != null
                 ? ctx.getApplicationContext() : ctx;
-        new Thread(() -> monitorWithLock(app, cl, store), "xb-host-wx").start();
+        Thread t = new Thread(() -> {
+            // 小布刚起来时 Application / DB / 单例都没初始化好，先等一会儿。
+            sleepQuiet(10000);
+            monitorWithLock(app, cl, store);
+        }, "xb-host-wx");
+        t.setPriority(Thread.MIN_PRIORITY);
+        t.start();
     }
 
     /**
      * 小布可能有多个进程。每个进程都起一个等待线程，但只有能拿到文件锁、并且
      * 能调用 lw5 的那个进程真正轮询；进程死掉后锁释放，其它进程可以接手。
+     * 整个循环再包一层 try/catch，绝不让异常冒到宿主进程。
      */
     private static void monitorWithLock(Context ctx, ClassLoader cl, WeChatRingStore store) {
         while (true) {
@@ -71,7 +78,7 @@ final class HostWeChatMonitor {
             FileLock lock = null;
             try {
                 if (!WeChatTriggerHelper.canDispatch(cl)) {
-                    Thread.sleep(5000);
+                    sleepQuiet(8000);
                     continue;
                 }
                 File lockFile = new File(ctx.getFilesDir(), LOCK_FILE);
@@ -80,15 +87,22 @@ final class HostWeChatMonitor {
                     lock = channel.tryLock();
                 } catch (OverlappingFileLockException e) {
                     lock = null;
+                } catch (Throwable t) {
+                    lock = null;
                 }
                 if (lock == null) {
-                    Thread.sleep(5000);
+                    sleepQuiet(8000);
                     continue;
                 }
-                log(ctx, "宿主微信监听线程启动（进程=" + processName() + "，root dumpsys）");
+                log(ctx, "宿主微信监听线程启动（进程=" + processName() + "）");
+                try {
+                    WeChatTriggerHelper.reconcile(ctx, cl, store);
+                } catch (Throwable t) {
+                    log(ctx, "reconcile 异常：" + t);
+                }
                 loop(ctx, cl, store);
             } catch (Throwable t) {
-                log(ctx, "监听锁/启动异常：" + t);
+                log(ctx, "监听异常：" + t);
             } finally {
                 try {
                     if (lock != null) lock.release();
@@ -99,10 +113,14 @@ final class HostWeChatMonitor {
                 } catch (Throwable ignored) {
                 }
             }
-            try {
-                Thread.sleep(5000);
-            } catch (InterruptedException ignored) {
-            }
+            sleepQuiet(8000);
+        }
+    }
+
+    private static void sleepQuiet(long ms) {
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException ignored) {
         }
     }
 
@@ -133,6 +151,8 @@ final class HostWeChatMonitor {
     }
 
     private static void loop(Context ctx, ClassLoader cl, WeChatRingStore store) {
+        boolean rootChecked = false;
+        boolean rootOk = true;
         boolean wasEnabled = false;
         boolean firstPoll = true;
         String lastBlock = "";
@@ -141,6 +161,19 @@ final class HostWeChatMonitor {
                 try {
                     store.reload();
                 } catch (Throwable ignored) {
+                }
+                if (!rootChecked) {
+                    rootChecked = true;
+                    try {
+                        rootOk = Shell.hasRoot();
+                    } catch (Throwable t) {
+                        rootOk = false;
+                    }
+                    log(ctx, rootOk ? "root 可用，开始轮询" : "没有 root 权限，微信来电无法监听");
+                }
+                if (!rootOk) {
+                    sleepQuiet(15000);
+                    continue;
                 }
                 boolean enabled = anyEnabled(store);
                 if (enabled != wasEnabled) {
@@ -394,9 +427,14 @@ final class HostWeChatMonitor {
     }
 
     private static void log(Context ctx, String msg) {
-        // 监听和响铃在小布进程，日志只转发到模块 App（不在小布生成微信日志文件）
+        // 主日志由小布转发到模块 App（App 里写 xb_wechat_diag.txt）；
+        // 同时在小布 xb_diag.txt 留一条，广播失败时也能从「小布运行日志」看到。
         try {
             HostWeChatLog.send(ctx, msg);
+        } catch (Throwable ignored) {
+        }
+        try {
+            Diag.log(ctx, "WXHOST", msg);
         } catch (Throwable ignored) {
         }
         try {

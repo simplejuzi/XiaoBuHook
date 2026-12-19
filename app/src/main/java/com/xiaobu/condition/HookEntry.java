@@ -42,6 +42,15 @@ public class HookEntry extends XposedModule {
 
     @Override
     public void onPackageReady(XposedModuleInterface.PackageReadyParam param) {
+        // 任何初始化异常都不能冒出去，否则会带着小布一起崩。
+        try {
+            onReady(param);
+        } catch (Throwable t) {
+            Log.e(Config.TAG, "模块初始化失败（已忽略，避免宿主编崩）", t);
+        }
+    }
+
+    private void onReady(XposedModuleInterface.PackageReadyParam param) {
         String pkg = param.getPackageName();
         if (!TARGET_PKG.equals(pkg)) return;
         Log.i(Config.TAG, "module loaded for " + pkg);
@@ -52,7 +61,7 @@ public class HookEntry extends XposedModule {
         weChatRingStore = new WeChatRingStore(currentAppContext());
         CallRingController.init(currentAppContext());
         Context bootCtx = currentAppContext();
-        Diag.log(bootCtx, "BOOT", "v5.1.1 pid=" + android.os.Process.myPid()
+        Diag.log(bootCtx, "BOOT", "v5.1.2 pid=" + android.os.Process.myPid()
                 + " proc=" + processName(bootCtx)
                 + " app=" + appVersion(bootCtx)
                 + " clsLoader=" + (appClassLoader != null));
@@ -65,10 +74,13 @@ public class HookEntry extends XposedModule {
         hookWeChatTrigger();
         hookDiagnostics();
         hookEditPage(appClassLoader);
-        if (WeChatTriggerHelper.canDispatch(appClassLoader)) {
-            scheduleWeChatTriggerReconcile(bootCtx);
+        // 宿主监听必须延后：onPackageReady 阶段 Application/DB 还没初始化完，
+        // 直接触碰 wx5 / lw5 会让小布在启动时崩溃。这里只登记，10s 后再起线程。
+        try {
+            HostWeChatMonitor.start(bootCtx, appClassLoader, weChatRingStore);
+        } catch (Throwable t) {
+            Log.e(Config.TAG, "启动微信监听失败（已忽略）", t);
         }
-        HostWeChatMonitor.start(bootCtx, appClassLoader, weChatRingStore);
 
         // 把各入口类/方法是否存在也记一笔（真机排查用）
         Diag.log(bootCtx, "BOOT", "classes: e16=" + (findClass("defpackage.e16") != null)
