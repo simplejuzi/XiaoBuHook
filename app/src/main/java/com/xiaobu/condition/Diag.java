@@ -25,18 +25,26 @@ final class Diag {
     }
 
     static File file(Context ctx) {
+        return file(ctx, FILE);
+    }
+
+    static File file(Context ctx, String name) {
         File dir = null;
         try {
             if (ctx != null) dir = ctx.getFilesDir();
         } catch (Throwable ignored) {
         }
         if (dir == null) dir = new File("/data/data/" + HookEntry.TARGET_PKG + "/files");
-        return new File(dir, FILE);
+        return new File(dir, name == null ? FILE : name);
     }
 
     static synchronized void log(Context ctx, String tag, String msg) {
+        log(ctx, FILE, tag, msg);
+    }
+
+    static synchronized void log(Context ctx, String fileName, String tag, String msg) {
         try {
-            File f = file(ctx);
+            File f = file(ctx, fileName);
             File parent = f.getParentFile();
             if (parent != null && !parent.exists()) {
                 //noinspection ResultOfMethodCallIgnored
@@ -61,8 +69,12 @@ final class Diag {
     }
 
     static String readTail(Context ctx, int maxChars) {
+        return readTail(ctx, FILE, maxChars);
+    }
+
+    static String readTail(Context ctx, String fileName, int maxChars) {
         try {
-            File f = file(ctx);
+            File f = file(ctx, fileName);
             if (!f.exists() || f.length() == 0) return null;
             byte[] all = readAll(f);
             String s = new String(all, StandardCharsets.UTF_8);
@@ -70,6 +82,17 @@ final class Diag {
             return "…" + s.substring(s.length() - maxChars).trim();
         } catch (Throwable t) {
             return null;
+        }
+    }
+
+    static void clear(Context ctx, String fileName) {
+        try {
+            File f = file(ctx, fileName);
+            if (f.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                f.delete();
+            }
+        } catch (Throwable ignored) {
         }
     }
 

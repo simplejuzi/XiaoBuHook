@@ -186,6 +186,36 @@
 
 ---
 
+### 3.3 微信语音 / 视频来电响铃（v4.8）
+
+**架构**：不 hook 微信、不把微信加入 LSPosed 作用域。模块 App 进程新增 `WeChatCallService`（`NotificationListenerService`），用户授予通知使用权后由系统绑定；`WeChatCallMonitor` 负责识别、响铃、提音量与恢复。代码不在小布进程里跑，和 `CallRingController` 的状态互不共享。
+
+**识别**（`WeChatCallMonitor.isWeChatCall`）：
+- 只看 `com.tencent.mm` 的通知；
+- 强信号：`Notification.category == CATEGORY_CALL`、`fullScreenIntent != null`、channel 含 `voip/call/voice/video/ring/wx_call/wechat_call`；
+- 弱信号：文案含 `视频通话/语音通话/视频聊天/语音聊天/视频来电/语音来电/微信电话/邀请你`，且通知是 ongoing 或 high priority；`邀请你 + 视频/语音` 直接命中；
+- 排除：`未接来电/未接听/已取消/已结束/已拒绝/通话结束/已挂断/正在呼叫/等待对方/等待接听/正在接通/对方忙/对方拒绝/通话中` 以及 group summary。
+- 微信版本/ColorOS 的通知字段可能不同；`onPosted` 会把每个微信通知的 key、channel、category、flags、full/ title/text/big/extras 键名写入 `xb_wechat_diag.txt`（模块 App 私有目录），管理页「查看微信监听日志」可看，用于后续收紧/放宽规则。
+
+**响铃**（`apply`，在单线程 worker 上执行）：
+- 记录 snapshot：`ringerMode`、`zenFilter`、`alert_slider_mode`（**不记录音量**）；
+- 若当前 `AudioManager.getMode()` 是 `MODE_RINGTONE` 或 `MODE_IN_CALL`，认为是系统通话，跳过；
+- `NotificationManager.setInterruptionFilter(INTERRUPTION_FILTER_ALL)`（需要勿扰权限）、`AudioManager.setRingerMode(NORMAL)`；
+- `alert_slider_mode != 3` 时用 root `settings put global alert_slider_mode 3` 兜底；
+- 将 `STREAM_RING` / `STREAM_MUSIC` 提到设备最大音量的至少 30%（只升不降）。
+
+**恢复**（`restore`）：
+- 通知被移除、更新为“通话中/未接”、或超过 120s 超时 → 恢复 `ringerMode`、`zenFilter`、`alert_slider_mode`；
+- **按用户要求不恢复 `STREAM_RING` / `STREAM_MUSIC` 音量**；
+- 如果恢复时正处在系统通话（`MODE_RINGTONE/IN_CALL`），最多延后 24 次（每次 5s）再恢复；
+- 多次微信通知用 `onCall`/`scheduleRestore` 去重，避免重复触发。
+
+**权限**：模块 App 需在系统「通知使用权」里启用；`setInterruptionFilter` 需要「勿扰模式访问权限」（无 root 时用户手动授予），root 仅用于 `alert_slider_mode` 兜底。Manifest 声明了 `MODIFY_AUDIO_SETTINGS`、`ACCESS_NOTIFICATION_POLICY`，服务用 `BIND_NOTIFICATION_LISTENER_SERVICE` 保护。
+
+**日志**：`/data/data/com.xiaobu.condition/files/xb_wechat_diag.txt`（模块 App 私有，非小布目录），管理页直接读；小布的运行日志 `xb_diag.txt` 不记录微信。管理页开关/状态在 `SettingsActivity` 的「微信语音/视频来电」卡片。
+
+---
+
 ## 4. 管理页（`SettingsActivity`）
 
 - 状态卡：小布版本与适配检查、root、小布进程 pid、模块加载记录、已配置条件数、**来电响铃指令数**（读 `Shell.CALL_FILE`，统计 `id>0` 的项）。
@@ -206,7 +236,7 @@
   - `module.prop`：`name`、`description`、`minApiVersion=101`、`targetApiVersion=102`、`staticScope=true`
   - `java_init.list`：`com.xiaobu.condition.HookEntry`
   - `scope.list`：`com.coloros.shortcuts`
-- 版本号：`app/build.gradle` 的 `versionCode` / `versionName`；当前 v4.7（14）。
+- 版本号：`app/build.gradle` 的 `versionCode` / `versionName`；当前 v4.8（15）。
 - 发版步骤：
   1. 改版本号 + 更新 `module.prop` description（如功能变化）+ README 更新日志 + `docs/coolapk-post.md`；
   2. `./gradlew assembleDebug`，把 APK 重命名并上传到 GitHub Releases（tag `vX.Y.Z`，asset 必须包含 `.apk`，`UpdateManager` 才能匹配下载）；
@@ -220,12 +250,13 @@
 ### 6.1 日志位置
 
 - 小布私有目录 `files/xb_diag.txt`（管理页「运行日志」可看）：关键字 `BOOT` / `HOOK` / `HIT` / `CALL`。
+- 模块 App 私有目录 `files/xb_wechat_diag.txt`（管理页「查看微信监听日志」）：微信通知字段与响铃/恢复记录，关键字 `WECHAT`。
 - logcat：`adb logcat -s XiaoBuCondition`（TAG = `Config.TAG`）。
 - 管理页日志/状态需要 root；编辑页内的条件判定摘要写在 `xb_last_check.txt`，在条件弹层「调试信息」里。
 
 ### 6.2 预期日志
 
-- 启动：`BOOT v4.7 pid=.. proc=.. app=17.8.0 ...`，`HOOK e16.a OK / lw5.B OK / tr.i OK / wx5.a0 OK / edit.b(call) OK` 等；
+- 启动：`BOOT v4.8 pid=.. proc=.. app=17.8.0 ...`，`HOOK e16.a OK / lw5.B OK / tr.i OK / wx5.a0 OK / edit.b(call) OK` 等；
 - 编辑页打开：`COUI 条件卡片注入 OK, #id new=...`；
 - 点击来电：`HOOK edit.b(call) OK`，弹层打开；
 - 勾选联系人：`来电联系人保存 #id contacts=N ok=true`；
@@ -234,7 +265,18 @@
 - 名单未命中：`CALL 来电 #id 号码=... 不在名单(N人) → 跳过本次指令`；
 - 挂断：`CALL 通话结束：已恢复 ringer=...`。
 
-### 6.3 v4.7 电量条件验证点（截至 2026-12-19 未验证）
+### 6.3 v4.8 微信来电验证点（截至 2026-12-19 未验证）
+
+1. 管理页「通知使用权」是否变为已开启；打一次微信语音、一次微信视频，`xb_wechat_diag.txt` 是否出现 `com.tencent.mm` 通知；
+2. 真实微信语音/视频来电是否被 `isWeChatCall` 识别（看日志 `call=true`）；普通微信消息、群消息、未接来电、通话中是否 `call=false`；
+3. 静音 / 振动 / 锁屏 / 后台时，命中后是否切到响铃、免打扰是否关闭、铃声/媒体音量是否升到至少 30%；
+4. 微信铃声是否真的响（若微信自身铃声不跟随系统响铃模式，需要再考虑模块侧播放提示音兜底）；
+5. 接听 / 拒接 / 未接 / 对方取消后，通知移除或超时是否恢复原响铃模式/勿扰；音量应保持提高后的值不恢复；
+6. 系统通话（蜂窝来电/通话中）期间是否跳过，不覆盖现有来电功能；
+7. 多次微信通知/重复更新是否只触发一次，不反复切换；
+8. 重启手机、ColorOS 后台限制下服务是否还能收到通知。
+
+### 6.4 v4.7 电量条件验证点（截至 2026-12-19 未验证）
 
 1. 编辑页条件弹层里「电量」卡片是否显示，开关、阈值滑块能否拖动并保存；
 2. 退出编辑页重新打开，阈值与「低于 / 不低于」是否保持；
@@ -243,7 +285,7 @@
 5. 电量读取失败（模拟异常）时是否按不满足处理并显示「电量读取失败」；
 6. 与其它条件按 AND / OR 组合时结果正确，复制 / 粘贴后电量条件也能带过去。
 
-### 6.4 v4.6.3 必须真机确认的点（截至 2026-12-19 未验证）
+### 6.5 v4.6.3 必须真机确认的点（截至 2026-12-19 未验证）
 
 1. `edit.b(call) OK` 是否出现；点击「来电」是否真的弹出我们的弹层而不是原生弹窗。
 2. 编辑页「来电」行下方是否出现「点击设置联系人与来电范围」提示（`findCallSubtitle` 是否能定位到副标题；若不显示需看 View 树调整）。
@@ -255,7 +297,7 @@
 8. 新建指令（id=0）配置后保存，临时槽是否正确迁移到新 id（检查 `xb_call_ring.json` / `xb_conditions.json` 及管理页统计）。
 9. 广播接收注册是否异常（Android 13+ `RECEIVER_EXPORTED` 标志）。
 
-### 6.5 历史踩坑（避免回归）
+### 6.6 历史踩坑（避免回归）
 
 - 宿主默认包类名必须同时尝试 `wx5` / `defpackage.wx5`；换版本可能换混淆名。
 - 颜色曾因主题 attr 解析成洋红 → 已改为 `Coui` 直接读资源 + 色值兜底。

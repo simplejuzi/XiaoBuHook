@@ -14,6 +14,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.Settings;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
@@ -61,6 +62,7 @@ public class SettingsActivity extends Activity {
     private final Handler main = new Handler(Looper.getMainLooper());
     private TextView tvVersion, tvRoot, tvPid, tvModule, tvCount, tvCallRing;
     private TextView tvDiag;
+    private TextView tvWeChatNotify, tvWeChatPolicy, tvWeChatToggleSub;
     private LinearLayout condList;
     private String cachedCondJson;
 
@@ -155,6 +157,44 @@ public class SettingsActivity extends Activity {
         restartWrap.addView(btnRestart, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         root.addView(restartWrap);
+
+        // —— 微信语音/视频来电 ——
+        root.addView(sectionTitle("微信语音/视频来电"));
+        LinearLayout wechatCard = card();
+        tvWeChatNotify = addInfoRow(wechatCard, "通知使用权", "读取中…");
+        tvWeChatPolicy = addInfoRow(wechatCard, "勿扰模式访问权限", "读取中…");
+        wechatCard.addView(line());
+        LinearLayout rowWxToggle = clickableRow("微信语音/视频来电响铃", "点击切换", C_TEXT);
+        LinearLayout wxTexts = (LinearLayout) rowWxToggle.getChildAt(0);
+        tvWeChatToggleSub = (TextView) wxTexts.getChildAt(1);
+        rowWxToggle.setOnClickListener(v -> {
+            boolean now = !WeChatCallMonitor.isEnabled(this);
+            WeChatCallMonitor.setEnabled(this, now);
+            updateWeChatStatus();
+            if (now && !WeChatCallMonitor.hasNotificationAccess(this)) {
+                Toast.makeText(this, "还需要开启通知使用权", Toast.LENGTH_SHORT).show();
+            }
+        });
+        wechatCard.addView(rowWxToggle);
+        wechatCard.addView(line());
+        LinearLayout rowWxNotify = clickableRow("打开通知使用权",
+                "系统设置 → 通知使用权 → 小布指令hook", C_BLUE);
+        rowWxNotify.setOnClickListener(v -> openWeChatSetting(
+                Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS, "无法打开通知使用权设置"));
+        wechatCard.addView(rowWxNotify);
+        wechatCard.addView(line());
+        LinearLayout rowWxPolicy = clickableRow("打开勿扰模式访问权限",
+                "允许修改静音 / 响铃与免打扰", C_BLUE);
+        rowWxPolicy.setOnClickListener(v -> openWeChatSetting(
+                Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS,
+                "无法打开勿扰模式访问权限设置"));
+        wechatCard.addView(rowWxPolicy);
+        wechatCard.addView(line());
+        LinearLayout rowWxLog = clickableRow("查看微信监听日志",
+                "只记录微信通知字段，便于排查", C_TEXT);
+        rowWxLog.setOnClickListener(v -> showWeChatLog());
+        wechatCard.addView(rowWxLog);
+        root.addView(wechatCard);
 
         // —— 版本更新 ——
         root.addView(sectionTitle("版本更新"));
@@ -346,9 +386,57 @@ public class SettingsActivity extends Activity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        updateWeChatStatus();
+    }
+
+    @Override
     protected void onDestroy() {
         if (downloading && downloadCancel != null) downloadCancel.set(true);
         super.onDestroy();
+    }
+
+    private void updateWeChatStatus() {
+        if (tvWeChatNotify == null) return;
+        boolean enabled = WeChatCallMonitor.isEnabled(this);
+        if (tvWeChatToggleSub != null) {
+            tvWeChatToggleSub.setText(enabled
+                    ? "已开启 · 检测到微信语音/视频来电时切换响铃"
+                    : "已关闭");
+        }
+        boolean notif = WeChatCallMonitor.hasNotificationAccess(this);
+        tvWeChatNotify.setText(notif ? "已开启" : "未开启");
+        tvWeChatNotify.setTextColor(notif ? C_GREEN : C_ORANGE);
+        boolean policy = WeChatCallMonitor.hasPolicyAccess(this);
+        tvWeChatPolicy.setText(policy ? "已开启" : "未开启（有 root 可兜底）");
+        tvWeChatPolicy.setTextColor(policy ? C_GREEN : C_ORANGE);
+    }
+
+    private void openWeChatSetting(String action, String errorMsg) {
+        try {
+            Intent i = new Intent(action);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+        } catch (Throwable t) {
+            Toast.makeText(this, errorMsg + "：" + t.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void showWeChatLog() {
+        String log = Diag.readTail(this, WeChatCallMonitor.LOG_FILE, 6000);
+        if (log == null || log.trim().isEmpty()) {
+            log = "暂无日志。打一次微信语音或视频后再来看；需要在系统里开启本应用的「通知使用权」。";
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("微信监听日志")
+                .setMessage(log)
+                .setPositiveButton("关闭", null)
+                .setNeutralButton("清空", (d, w) -> {
+                    Diag.clear(this, WeChatCallMonitor.LOG_FILE);
+                    Toast.makeText(this, "已清空微信监听日志", Toast.LENGTH_SHORT).show();
+                })
+                .show();
     }
 
     // ———————————————————— 使用说明与链接 ————————————————————
@@ -360,6 +448,7 @@ public class SettingsActivity extends Activity {
                 + "3. 打开小布指令 → 编辑任意一条已有的自动指令 → 在「如果 / 就」下方找到「执行条件」，按需开启并选择 App、屏幕、锁屏、时间段、充电状态或电量阈值。\n\n"
                 + "• 每条指令的条件独立保存，互不影响；支持「复制 / 粘贴」套用到其它指令。\n"
                 + "• 来电自动响铃：在指令的「如果」里点「来电」触发项（标题下有点击提示），可切到来电 / 未接来电；点「选择联系人」可多选联系人并显示勾选状态，不选 = 全部来电。音量用「就」里自带的铃声音量任务，来电时模块会自动切到响铃并关免打扰，挂断后恢复。\n"
+                + "• 微信语音/视频来电响铃：在本页「微信语音/视频来电」里保持开启，并给本应用授予「通知使用权」；需要静音时也能响，再授予「勿扰模式访问权限」（有 root 可兜底）。检测到微信来电后自动切响铃并把铃声/媒体音量提高到至少 30%，通话通知结束后恢复静音/免打扰，但音量不恢复。\n"
                 + "• 新建指令（含未保存的新建页）同样有「执行条件」卡片，点保存后自动绑定到新指令。\n"
                 + "• 本页读取状态、导入导出条件需要 root；在编辑页内设置条件不需要 root。\n"
                 + "• 小布指令升级后若提示「未适配此版本」，请等待模块更新。\n\n"
