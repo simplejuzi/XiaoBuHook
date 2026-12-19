@@ -256,7 +256,7 @@
   - `module.prop`：`name`、`description`、`minApiVersion=101`、`targetApiVersion=102`、`staticScope=true`
   - `java_init.list`：`com.xiaobu.condition.HookEntry`
   - `scope.list`：`com.coloros.shortcuts`
-- 版本号：`app/build.gradle` 的 `versionCode` / `versionName`；当前 v5.1.3（26）。
+- 版本号：`app/build.gradle` 的 `versionCode` / `versionName`；当前 v5.1.4（27）。
 - 发版步骤：
   1. 改版本号 + 更新 `module.prop` description（如功能变化）+ README 更新日志 + `docs/coolapk-post.md`；
   2. `./gradlew assembleDebug`，把 APK 重命名并上传到 GitHub Releases（tag `vX.Y.Z`，asset 必须包含 `.apk`，`UpdateManager` 才能匹配下载）；
@@ -276,7 +276,7 @@
 
 ### 6.2 预期日志
 
-- 启动：`BOOT v5.1.3 pid=.. proc=.. app=17.8.0 ...`，`HOOK e16.a OK / lw5.B OK / tr.i OK / wx5.a0 OK / edit.b(call) OK` 等；
+- 启动：`BOOT v5.1.4 pid=.. proc=.. app=17.8.0 ...`，`HOOK e16.a OK / lw5.B OK / tr.i OK / wx5.a0 OK / edit.b(call) OK` 等；
 - 编辑页打开：`COUI 条件卡片注入 OK, #id new=...`；
 - 点击来电：`HOOK edit.b(call) OK`，弹层打开；
 - 勾选联系人：`来电联系人保存 #id contacts=N ok=true`；

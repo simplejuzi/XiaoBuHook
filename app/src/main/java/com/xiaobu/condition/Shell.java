@@ -160,14 +160,24 @@ final class Shell {
 
     /** 在小布的 CE / DE 数据目录里查找同名文件（最多 3 层），找到返回绝对路径。 */
     private static String findExisting(String name) {
-        String cmd = "find /data/user/0/" + PKG + " /data/user_de/0/" + PKG
-                + " -maxdepth 3 -name '" + name + "' 2>/dev/null | head -1";
+        // 小布是预装应用，数据目录不一定是 /data/user/0；在多个候选根下都找一遍。
+        String cmd = "find /data/user /data/user_de /data/data /data/system"
+                + " -maxdepth 6 -name '" + name + "' 2>/dev/null | head -3";
         Result r = exec("su", "-c", cmd);
         if (r.ok && r.out != null) {
-            String line = r.out.trim();
-            if (line.startsWith("/") && !line.contains("\n")) return line;
+            for (String line : r.out.split("\n")) {
+                String p = line.trim();
+                if (p.startsWith("/") && !p.contains(" ")) return p;
+            }
         }
         return null;
+    }
+
+    /** 自检用：把找到的同名文件都列出来。 */
+    static String findAny(String name) {
+        Result r = exec("su", "-c", "find /data/user /data/user_de /data/data"
+                + " -maxdepth 6 -name '" + name + "' 2>/dev/null | head -5");
+        return r.out == null ? "" : r.out.trim();
     }
 
     private static List<String> candidates(String path) {

@@ -5,7 +5,7 @@
 
 > 适配版本：小布指令 **17.8.0**（ColorOS 17 / 一加 16 实测）  
 > 框架要求：LSPosed **API 102**（minApiVersion 101 / targetApiVersion 102）  
-> 当前版本：**v5.1.3**
+> 当前版本：**v5.1.4**
 
 **相关链接**
 
@@ -123,6 +123,10 @@
 当前仅适配 17.8.0。其它版本类名/资源 id 可能不同，需要重新适配，欢迎在酷安或 GitHub Issues 反馈版本号。
 
 ## 更新日志
+
+### v5.1.4
+- 自检加强：新增 `dumpsys package` 的 dataDir / userId、`/data/data/com.coloros.shortcuts` 目录列表、`find` 到的 `xb_diag.txt` / `xb_conditions.json`、`/proc/<pid>/maps` 里模块是否注入、模块 logcat 尾部；
+- 读取小布私有文件时改为在 `/data/user`、`/data/user_de`、`/data/data`、`/data/system` 下全盘按文件名查找，兼容非标准数据目录。
 
 ### v5.1.3
 - 「复制日志」新增自检段：root 是否可用、小布进程是否在跑、小布 files 目录内容、小布版本；

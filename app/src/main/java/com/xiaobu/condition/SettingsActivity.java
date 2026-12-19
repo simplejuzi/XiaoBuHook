@@ -436,10 +436,32 @@ public class SettingsActivity extends Activity {
                     env.append(dir).append(":\n")
                             .append(ls.out == null ? "" : ls.out.trim()).append('\n');
                 }
-                Shell.Result ver = Shell.exec("su", "-c",
-                        "dumpsys package com.coloros.shortcuts | grep -m1 versionName");
-                env.append("小布版本: ")
-                        .append(ver.out == null ? "" : ver.out.trim()).append('\n');
+                Shell.Result pkg = Shell.exec("su", "-c",
+                        "dumpsys package com.coloros.shortcuts 2>/dev/null"
+                                + " | grep -E 'dataDir|userId=|codePath' | head -5");
+                env.append("包信息: ").append('\n')
+                        .append(pkg.out == null ? "" : pkg.out.trim()).append('\n');
+                String pidStr = pid.ok && pid.out != null ? pid.out.trim() : "";
+                String firstPid = pidStr.isEmpty() ? ""
+                        : pidStr.split("\\s+")[0];
+                if (!firstPid.isEmpty()) {
+                    Shell.Result maps = Shell.exec("su", "-c",
+                            "grep -c com.xiaobu /proc/" + firstPid + "/maps 2>/dev/null");
+                    env.append("模块是否注入小布(maps): ")
+                            .append(maps.out == null ? "" : maps.out.trim()).append('\n');
+                }
+                env.append("找到的 xb_diag.txt: ")
+                        .append(Shell.findAny("xb_diag.txt").replace('\n', ' ')).append('\n');
+                env.append("找到的 xb_conditions.json: ")
+                        .append(Shell.findAny("xb_conditions.json").replace('\n', ' ')).append('\n');
+                Shell.Result logs = Shell.exec("su", "-c",
+                        "logcat -d -s XiaoBuCondition XiaoBuWX 2>/dev/null | tail -25");
+                env.append("模块 logcat 尾部:\n")
+                        .append(logs.out == null ? "" : logs.out.trim()).append('\n');
+                Shell.Result lsPkg = Shell.exec("su", "-c",
+                        "ls -la /data/data/com.coloros.shortcuts 2>&1 | head -15");
+                env.append("/data/data/com.coloros.shortcuts:\n")
+                        .append(lsPkg.out == null ? "" : lsPkg.out.trim()).append('\n');
             } catch (Throwable t) {
                 env.append("自检失败: ").append(t).append('\n');
             }
